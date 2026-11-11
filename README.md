@@ -8,7 +8,7 @@ Gabrielle DeCuir and Vrinda Sehgal · Johns Hopkins Applied Comparative Genomics
 
 This repository connects published reporter measurements, verified human sequences, and comparative genome mappings to ask which RE1 elements merit experimental follow-up. RE1 is a binding site for the transcriptional repressor REST. The source experiment, MPRAduo, measures regulatory activity in an enhancer–silencer reporter context. The engineering motivation is to identify candidates whose repression could be useful in transcriptional circuits. Reporter activity alone does not demonstrate a working gate. [Source study](https://pmc.ncbi.nlm.nih.gov/articles/PMC9903721/)
 
-**The completed workflow reaches sequence extraction for the mouse pilot.** It has resolved the source assembly, produced **12,815 sequence-verified hg38 elements**, selected **390 canonical chr8 elements**, and extracted **217 mouse sequences** with motif-window mapping tracked separately. These are data-validation and mapping results; conservation effects, predictive performance, and gate behavior have not been established. [Human conversion](results/tables/liftover_hg19_to_hg38.md) · [Pilot](results/tables/pilot_setup.md) · [Mouse ortholog sequences](results/tables/pilot_mouse_orthologs.md)
+**The completed workflow reaches REST motif scoring for the mouse pilot.** It has resolved the source assembly, produced **12,815 sequence-verified hg38 elements**, selected **390 canonical chr8 elements**, extracted **217 mouse sequences** with motif-window mapping tracked separately, and scored the lifted mouse motif windows with FIMO. These are data-validation, mapping, and motif-presence results; conservation effects, predictive performance, and gate behavior have not been established. [Human conversion](results/tables/liftover_hg19_to_hg38.md) · [Pilot](results/tables/pilot_setup.md) · [Mouse ortholog sequences](results/tables/pilot_mouse_orthologs.md) · [Mouse FIMO scores](results/tables/pilot_mouse_fimo.md)
 
 > **Coordinate contract:** published native coordinates are hg19. Downstream genomic work uses `data/processed/elements_hg38.csv`, whose retained sequences were verified against hg38. Original hg19 coordinates remain as traceability fields. Element IDs retain their original names and may contain hg19 coordinate text; never reconstruct working coordinates from an ID.
 
@@ -54,8 +54,9 @@ Paths below are relative to the repository root. Each automated data target prin
 | Select pilot | Verified hg38 CSV and hg38 reference | Verify required genome; select canonical chr8 elements; assert interval widths; extract a fixed random sample for exact sequence regression | `data/processed/pilot_chr8.bed`; evidence in `data/processed/pilot_setup/` | `make pilot` | [Pilot report](results/tables/pilot_setup.md) |
 | Evaluate mouse mapping | Pilot BED, hg38→mm39 chain, hg38/mm39 references | Sweep `minMatch` over 0.95, 0.5, 0.2, 0.1; retain failures and width flags; repeat configured value for final output | `data/processed/pilot_mouse/sweep.csv`; per-threshold directories; `final/lifted.mm39.bed`, `final/unmapped.hg38.bed`, `final/element_audit.csv` | `make pilot-mouse` | [Mouse lift report](results/tables/pilot_mouse_lift.md) |
 | Resolve motif coverage and extract mouse DNA | Pilot, final element-track outputs, same chain and references | Lift motif windows independently at 0.5; join by ID; validate concordance; extract MAPPED element spans with 15 bp padding per side | `data/processed/pilot_mouse/orthologs.mm39.fa`, `orthologs.mm39.csv`; both motif lift outputs and extraction evidence | `make pilot-orthologs` | [Ortholog sequence report](results/tables/pilot_mouse_orthologs.md) |
+| Score mouse motif windows | `orthologs.mm39.csv`, mm39 reference, JASPAR `MA0138.2` matrix | Scan only MAPPED elements; window is the lifted motif interval ±40 bp; FIMO `--text --thresh 1`; best hit per window; present at score ≥ `M_VALUE` (20.86) | `data/processed/pilot_mouse/fimo_scores.csv`; scan windows in `data/processed/pilot_mouse/fimo/` | `make pilot-fimo` | [Mouse FIMO report](results/tables/pilot_mouse_fimo.md) |
 
-`make pilot-orthologs` invokes `make pilot-mouse`, which invokes `make pilot`. The human conversion is an explicit upstream handoff; downstream targets do not relift hg19. All these Make data targets are offline. Acquisition is separate.
+`make pilot-orthologs` invokes `make pilot-mouse`, which invokes `make pilot`. `make pilot-fimo` reads the existing `orthologs.mm39.csv` and does not rebuild the lift. The human conversion is an explicit upstream handoff; downstream targets do not relift hg19. All these Make data targets are offline. Acquisition is separate.
 
 ### Genome dependencies
 
@@ -65,6 +66,7 @@ A gate verifies only the references used by that step, with the same integrity c
 | --- | --- | --- |
 | Pilot selection, BED writing, human regression | hg38 | Implemented and run |
 | Mouse sweep, motif-window mapping, mouse extraction | hg38 and mm39 | Implemented and run |
+| Mouse motif scoring | mm39 | Implemented and run |
 | Full comparative workflow | hg38 plus rheMac10, mm39, canFam6, bosTau9, monDom5 | Dependency policy defined; full analysis not run |
 
 See [pilot dependency policy](results/tables/pilot_setup.md) and [`verify_step`](src/pilot.py). Verification never downloads or repairs a genome. Independent genome acquisition remains owned by the manual download script.
@@ -166,7 +168,7 @@ At `minMatch=0.5`, an element can pass even if its motif-bearing region does not
 
 The totals are **217 MAPPED + 15 UNDETERMINED + 158 ABSENT = 390**, asserted in code. Motif-only outcomes deliberately remain UNDETERMINED. All **217/217** jointly lifted records pass chromosome/strand agreement and motif-within-element containment. A discordant joint lift is a hard failure, not a silently accepted ortholog. [Call accounting](results/tables/pilot_mouse_orthologs.md)
 
-A passing motif-window lift can still map only part of the window. **MAPPED establishes mapping availability; it does not establish an intact or functional motif.** No motif rescoring has yet been reported.
+A passing motif-window lift can still map only part of the window. **MAPPED establishes mapping availability; it does not establish an intact or functional motif.** Motif presence is scored separately in [Mouse motif scoring](#mouse-motif-scoring).
 
 ### Extracted mouse sequences
 
@@ -183,14 +185,29 @@ Only MAPPED elements enter `orthologs.mm39.fa`. Extraction uses the lifted **ele
 | Sequences containing N | 0 |
 | Elements with padding clipped at a chromosome boundary | 0 |
 
-Long or short target spans are retained and flagged rather than removed to improve apparent coverage. These sequences are ready for a scoring stage; they are not yet evidence of retained or lost REST binding.
+Long or short target spans are retained and flagged rather than removed to improve apparent coverage. These sequences are not themselves evidence of retained or lost REST binding.
+
+### Mouse motif scoring
+
+FIMO scans a fixed window around each lifted motif rather than the whole extracted sequence: the mm39 motif interval plus **40 bp** on each genomic side. Long extracted spans would otherwise accumulate spurious hits and bias calls toward conservation. Only MAPPED elements are scanned, with the JASPAR `MA0138.2` REST matrix, `--text --thresh 1` so weak best scores are kept, and the single highest-scoring hit per window. A best score of at least **20.86** (`M_VALUE`) is **present**; anything lower is **absent**. [Scoring contract and per-element table](results/tables/pilot_mouse_fimo.md)
+
+| Status | Elements | Meaning |
+| --- | ---: | --- |
+| present | 30 | Best score ≥ 20.86 |
+| absent | 187 | Best hit below 20.86 |
+| no_hit | 0 | MAPPED window with no FIMO hit |
+| unscored | 173 | UNDETERMINED or ABSENT mapping; not a motif-loss call |
+
+Scan windows are 92–128 bp and none were clipped at a chromosome end.
+
+A fixed, seeded sample of **20** scored elements was selected for a manual UCSC mm39 browser spot-check of the chain, repeat, conservation, and base-level evidence around each hit. Of the elements reviewed so far, a minority clearly agreed with the FIMO call, none clearly contradicted it, and the majority were unclear, often because only a partial RE1 site was visible or the human reference site was itself weak, leaving little to compare against. The spot-check is therefore not yet strong support for the absent calls, and **absent should not be read as demonstrated motif loss**.
 
 ### Completion boundary
 
 | Component | Completed work | Remaining work |
 | --- | --- | --- |
 | Inputs and assemblies | GEO inspection; sampled source-assembly discrimination; exhaustive human conversion and sequence verification | Resolve activity aggregation, missing measurements, repression sign, and repression-call definitions |
-| Mouse pilot | Required-reference checks, canonical BED, sequence regression, minMatch sweep, dual-track calls, padded sequence extraction | Score motifs and assess how mapping uncertainty and width distortion affect interpretation |
+| Mouse pilot | Required-reference checks, canonical BED, sequence regression, minMatch sweep, dual-track calls, padded sequence extraction, windowed FIMO presence/absence calls, partial browser spot-check | Finish the spot-check, compare against human motif scores, and assess how mapping uncertainty and width distortion affect interpretation |
 | Comparative features | Generic source/target lift wrapper; conservation and motif-scoring helper code | Validate production motif inputs and score scale, select conservation tracks, acquire/validate cofactor accessions, run remaining species |
 | Evolutionary classification | Helper logic for supplied species states | Connect measured motif evidence and missingness to biological classifications; no production classifications reported |
 | Predictive evaluation | Chromosome/sequence-cluster fold builder and evaluator for supplied predictions | Produce real fold assignments, implement training, fit held-out models, and estimate performance |
@@ -341,7 +358,10 @@ With inputs and executables available:
 make assembly-check
 make lift
 make pilot-orthologs
+make pilot-fimo
 ```
+
+`make pilot-fimo` additionally needs `fimo` on `PATH` and the REST matrix, which `python -m src.fetch_mouse_scoring_inputs` acquires along with the other mouse-scoring inputs. Re-running it replaces `fimo_scores.csv` and the report, including any browser notes typed into the report.
 
 For intermediate inspection, `make pilot` and `make pilot-mouse` are independently available. The last command above rebuilds both before motif-window mapping and extraction. Reports print expected/observed values or explicit errors. Do not bypass a failed gate or substitute an unverified file to obtain an output.
 
@@ -371,6 +391,7 @@ Do not stage downloaded/generated data or change historical ledger rows. Downloa
 | [`src/config.py`](src/config.py) | Assembly identities, paths, pilot chromosome, motif convention, and chosen mouse minMatch; some future-analysis settings remain unset |
 | [`src/assembly_check.py`](src/assembly_check.py), [`src/lift.py`](src/lift.py) | Source-assembly evidence, generic liftOver interface, verified human conversion, and repeat-bias audit |
 | [`src/pilot.py`](src/pilot.py), [`src/pilot_mouse.py`](src/pilot_mouse.py), [`src/pilot_orthologs.py`](src/pilot_orthologs.py) | Dependency-scoped genome gates, canonical pilot, mouse sweep, motif-window calls, and sequence extraction |
+| [`src/pilot_fimo.py`](src/pilot_fimo.py), [`src/fetch_mouse_scoring_inputs.py`](src/fetch_mouse_scoring_inputs.py) | Windowed FIMO scoring of mouse motif windows and its spot-check report; explicit acquisition of the mouse-scoring inputs |
 | [`src/downloads.py`](src/downloads.py), [`src/fetch_lift_inputs.py`](src/fetch_lift_inputs.py), [`scripts/`](scripts/) | Explicit acquisition and provenance; manual target-genome download script |
 | [`src/_utils.py`](src/_utils.py), [`src/io_mpra.py`](src/io_mpra.py) | Table, coordinate, FASTA, and input-validation helpers; explicit activity-column mappings remain unset |
 | [`src/motifs.py`](src/motifs.py), [`src/conservation.py`](src/conservation.py), [`src/orthologs.py`](src/orthologs.py), [`src/classify.py`](src/classify.py) | Scoring, remote-track, orthology, and classification helpers; production comparative features are unfinished |
@@ -393,7 +414,7 @@ Do not stage downloaded/generated data or change historical ledger rows. Downloa
 | [UCSC hg38 reference](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/) and [mm39 reference](https://hgdownload.soe.ucsc.edu/goldenPath/mm39/bigZips/) | `.2bit` DNA, chromosome sizes, publisher checksums | Required references pass the [mouse gate](results/tables/pilot_mouse_lift.md) |
 | [UCSC hg19 chains](https://hgdownload.soe.ucsc.edu/goldenPath/hg19/liftOver/) and [hg38 chains](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/liftOver/) | Human assembly conversion and comparative interval projection | hg19→hg38 and hg38→mm39 used; exact input digests in their reports |
 | [UCSC hg19 RepeatMasker](https://hgdownload.soe.ucsc.edu/goldenPath/hg19/database/rmsk.txt.gz) | Repeat-overlap diagnostic for human conversion | Used in [attrition comparison](results/tables/liftover_hg19_to_hg38.md) |
-| [JASPAR](https://jaspar.elixir.no/) | Intended REST motif input | Production matrix/scoring validation remains outstanding |
+| [JASPAR](https://jaspar.elixir.no/) | REST motif matrix `MA0138.2` | Used for the [mouse pilot FIMO scores](results/tables/pilot_mouse_fimo.md); digest in that report and the [data catalog](data/README.md) |
 | [ENCODE](https://www.encodeproject.org/) and publication supplements | Intended cofactor/accessibility evidence and accession reconciliation | No validated production feature set reported |
 | UCSC phyloP/phastCons tracks | Intended conservation features | Remote-reading helper exists; specific track URLs remain unset |
 | [Author duoREST repository](https://github.com/tewhey-lab/duoREST) | Reference implementation for understanding the published analysis | External reference, not an executed dependency of this workflow |
@@ -402,7 +423,7 @@ Do not stage downloaded/generated data or change historical ledger rows. Downloa
 
 - **Mouri et al.** *Whole-genome functional characterization of RE1 silencers using a modified massively parallel reporter assay.* Primary assay and sequence source. [Article and supplements](https://pmc.ncbi.nlm.nih.gov/articles/PMC9903721/) · [DOI](https://doi.org/10.1016/j.xgen.2022.100234)
 - **UCSC Genome Browser.** Reference assemblies, chains, sequence API, and liftOver parameter semantics. [Downloads](https://hgdownload.soe.ucsc.edu/downloads.html) · [API](https://genome.ucsc.edu/goldenPath/help/api.html) · [minMatch explanation](https://groups.google.com/a/soe.ucsc.edu/g/genome/c/YbyOe7AEXj4)
-- **MEME Suite FIMO.** Motif-scanning software used by the implemented wrapper; production scoring is pending. [Documentation](https://meme-suite.org/meme/doc/fimo.html)
+- **MEME Suite FIMO.** Motif-scanning software used for the mouse pilot scoring; scoring beyond the pilot is pending. [Documentation](https://meme-suite.org/meme/doc/fimo.html)
 - **pyBigWig.** Indexed remote conservation-track access. [Project documentation](https://github.com/deeptools/pyBigWig)
 - **CD-HIT.** Sequence-clustering software used by the fold-construction helper. [Project documentation](https://github.com/weizhongli/cdhit)
 

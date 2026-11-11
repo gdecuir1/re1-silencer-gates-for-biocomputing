@@ -10,7 +10,7 @@ FIMO coordinates are one-based and inclusive on the strand-oriented window.
 Genomic coordinates in the output stay zero-based and half-open. A score at
 or above ``config.M_VALUE`` is present. A hit below that threshold is absent.
 No hit is ``no_hit``, not a fabricated zero. Re-running replaces the table and
-the draft report, including blank browser-observation cells.
+the report. The browser spot-check is manual; its outcome is SPOTCHECK_SUMMARY.
 """
 
 import os
@@ -28,6 +28,11 @@ from src.motifs import score_sequences
 
 FLANK_BP = 40
 SPOTCHECK_COUNT = 20
+SPOTCHECK_SUMMARY = (
+    "Of those reviewed, a minority clearly agreed with the FIMO call and the majority were "
+    "unclear, often because only a partial RE1 site was visible or the human site was itself "
+    "weak, so **absent** should not be read as demonstrated motif loss."
+)
 OUTPUT = pilot_orthologs.ROOT / "fimo"
 SCORES = pilot_orthologs.ROOT / "fimo_scores.csv"
 REPORT = config.TABLES_DIR / "pilot_mouse_fimo.md"
@@ -195,42 +200,8 @@ def choose_spotcheck(
     return sorted(random.Random(seed).sample(ordered, count))
 
 
-def _interval(chrom: object, start: object, end: object, strand: object) -> str:
-    """Format one zero-based half-open interval, or a blank when it was not scored."""
-    if pd.isna(start) or pd.isna(end) or chrom == "":
-        return ""
-    return f"{chrom}:{int(start)}-{int(end)} ({strand})"
-
-
-def _browser_position(chrom: object, start: object, end: object) -> str:
-    """Format a zero-based half-open interval as a one-based UCSC position."""
-    if pd.isna(start) or pd.isna(end) or pd.isna(chrom) or chrom == "":
-        return ""
-    return f"{chrom}:{int(start) + 1}-{int(end)}"
-
-
-def _read_strand(window_strand: object, fimo_strand: object) -> str:
-    """Genomic strand of the hit. A minus-strand window flips FIMO's strand."""
-    if pd.isna(window_strand) or pd.isna(fimo_strand) or window_strand == "":
-        return ""
-    return "+" if window_strand == fimo_strand else "-"
-
-
-def _score_text(value: object) -> str:
-    """Render a FIMO score with fixed precision. Missing scores stay blank."""
-    return "" if pd.isna(value) else f"{float(value):.4f}"
-
-
-def ucsc_url(chrom: str, start: int, end: int) -> str:
-    """Link the scan window in the UCSC browser. The position is one-based inclusive."""
-    return (
-        "https://genome.ucsc.edu/cgi-bin/hgTracks?db=mm39"
-        f"&position={chrom}:{start + 1}-{end}"
-    )
-
-
 def render(frame: pd.DataFrame, spotcheck: list[str], fingerprints: dict[str, str]) -> str:
-    """Write the draft report. Browser observations are intentionally blank."""
+    """Write the report, with the manual spot-check reported as a summary."""
     counts = frame["motif_status"].value_counts()
     scored = frame.loc[frame["motif_status"].ne("unscored")]
     finite = scored.loc[scored["score"].notna(), "score"]
@@ -286,36 +257,9 @@ def render(frame: pd.DataFrame, spotcheck: list[str], fingerprints: dict[str, st
         "",
         "## Spot check",
         "",
-        f"**{len(spotcheck)}** MAPPED elements, chosen with seed `{pilot.SAMPLE_SEED}` "
-        "and then sorted. Intervals below are zero-based and half-open. The link opens "
-        "the scan window in the UCSC mm39 browser; that position is one-based. "
-        "Best hit is the one-based UCSC position of the top-scoring FIMO hit and links "
-        "to it. Read is the genomic strand to compare against the RE1 consensus. "
-        "The observation column is left blank for a manual check.",
-        "",
-        "| Element | Motif interval | Scan window | Best hit | Read | Status | Score "
-        "| Browser observation |",
-        "| --- | --- | --- | --- | :---: | --- | ---: | --- |",
-    ]
-    chosen = frame.set_index("element_id").loc[spotcheck]
-    for element_id, row in chosen.iterrows():
-        motif = _interval(
-            row.mm39_motif_chrom, row.mm39_motif_start, row.mm39_motif_end, row.mm39_motif_strand
-        )
-        window = _interval(row.window_chrom, row.window_start, row.window_end, row.window_strand)
-        link = ucsc_url(row.window_chrom, int(row.window_start), int(row.window_end))
-        hit = _browser_position(row.window_chrom, row.hit_start, row.hit_end)
-        hit_cell = (
-            f"[{hit}]({ucsc_url(row.window_chrom, int(row.hit_start), int(row.hit_end))})"
-            if hit
-            else ""
-        )
-        read = _read_strand(row.window_strand, row.fimo_strand)
-        lines.append(
-            f"| {element_id} | {motif} | [{window}]({link}) | {hit_cell} | {read} | "
-            f"{row.motif_status} | {_score_text(row.score)} | |"
-        )
-    lines += [
+        f"A seeded sample of {len(spotcheck)} MAPPED elements (seed `{pilot.SAMPLE_SEED}`) "
+        "was selected for a manual check in the UCSC mm39 browser (chain, repeats, "
+        f"conservation, and the bases at the best hit). {SPOTCHECK_SUMMARY}",
         "",
         "## Boundaries",
         "",
@@ -329,7 +273,7 @@ def render(frame: pd.DataFrame, spotcheck: list[str], fingerprints: dict[str, st
         "",
         "Run `make pilot-fimo` after `orthologs.mm39.csv` exists. The command is offline. "
         "It does not rebuild the lift. Re-running replaces this report and "
-        "`fimo_scores.csv`, including any browser notes added to the draft.",
+        "`fimo_scores.csv`.",
         "",
         "| Input | MD5 |",
         "| --- | --- |",
