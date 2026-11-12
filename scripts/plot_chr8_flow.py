@@ -2,7 +2,8 @@
 
 Reads ``data/processed/pilot_mouse/fimo_scores.csv`` when that file is present.
 ``FALLBACK_COUNTS`` is used only if the file is missing or ``--use-fallback``
-is set. Writes two greyscale figures, each as a vector PDF and a 300 dpi PNG:
+is set. Writes two figures, each as a vector PDF and a 300 dpi PNG. The Sankey uses a
+colorblind-safe palette; the alluvial stays greyscale:
 
 - ``chr8_pilot_sankey`` — source, liftover, and FIMO as three node columns
 - ``chr8_pilot_alluvial`` — two stacked bars with connecting bands
@@ -37,16 +38,26 @@ FALLBACK_COUNTS = {
     "fimo": {"present": 30, "absent": 187, "no_hit": 0},
 }
 
-# Near-black is the retained motif. Mid grey is an intermediate mapping.
-# Light greys are terminal outcomes and stay readable in black and white.
-BLACK = "#1A1A1A"
-MAPPED = "#555555"
-SOURCE = "#3C3C3C"
-TERMINAL = "#D0D0D0"
-TERMINAL_EDGE = "#3A3A3A"
+# Alluvial stays greyscale. Terminal outcomes are the light grey.
+BLACK = "#141414"
+SOURCE = "#2E2E2E"
+MAPPED = "#4A4A4A"
+TERMINAL = "#D3D3D3"
 TEXT = "#1A1A1A"
 WHITE = "#FFFFFF"
 HEADER = "#333333"
+
+# Paul Tol bright / Okabe–Ito. Present is the darkest chromatic color so the
+# retained-motif path stays the emphasis when the page is printed in grey.
+SANKEY_COLORS = {
+    "source": "#332288",
+    "mapped": "#0072B2",
+    "absent": "#E69F00",
+    "undetermined": "#CC79A7",
+    "present": "#009E73",
+    "no_hit": "#BBBBBB",
+    "motif_absent": "#56B4E9",
+}
 
 FONT = 7.5
 HEADER_SIZE = 7.0
@@ -80,6 +91,19 @@ def _style() -> None:
 
 def _label(name: str, count: int, parent: int) -> str:
     return f"{name}\n{count} ({100.0 * count / parent:.1f}%)"
+
+
+def _ink(fill: str) -> str:
+    """White on deep fills, black on light ones."""
+    red, green, blue = (int(fill[i : i + 2], 16) / 255 for i in (1, 3, 5))
+
+    def channel(value: float) -> float:
+        if value <= 0.04045:
+            return value / 12.92
+        return ((value + 0.055) / 1.055) ** 2.4
+
+    luminance = 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+    return WHITE if luminance < 0.36 else TEXT
 
 
 def load_counts(path: Path, use_fallback: bool) -> tuple[dict, str]:
@@ -143,7 +167,16 @@ def _figure() -> tuple[plt.Figure, plt.Axes]:
     return fig, ax
 
 
-def _ribbon(ax: plt.Axes, x0: float, x1: float, y0b: float, y0t: float, y1b: float, y1t: float, color: str) -> None:
+def _ribbon(
+    ax: plt.Axes,
+    x0: float,
+    x1: float,
+    y0b: float,
+    y0t: float,
+    y1b: float,
+    y1t: float,
+    color: str,
+) -> None:
     """Smooth band. Ends are extended slightly so they tuck under the nodes."""
     n = 40
     xs: list[float] = []
@@ -163,15 +196,15 @@ def _ribbon(ax: plt.Axes, x0: float, x1: float, y0b: float, y0t: float, y1b: flo
     )
 
 
-def _node(ax: plt.Axes, x0: float, x1: float, y0: float, y1: float, face: str, edge: str, lw: float) -> None:
+def _node(ax: plt.Axes, x0: float, x1: float, y0: float, y1: float, face: str) -> None:
     ax.add_patch(
         Rectangle(
             (x0, y0),
             x1 - x0,
             y1 - y0,
             facecolor=face,
-            edgecolor=edge,
-            linewidth=lw,
+            edgecolor=face,
+            linewidth=0,
             zorder=3,
             joinstyle="miter",
             clip_on=False,
@@ -179,7 +212,16 @@ def _node(ax: plt.Axes, x0: float, x1: float, y0: float, y1: float, face: str, e
     )
 
 
-def _text(ax: plt.Axes, x: float, y: float, text: str, ha: str, va: str, color: str, size: float = FONT) -> None:
+def _text(
+    ax: plt.Axes,
+    x: float,
+    y: float,
+    text: str,
+    ha: str,
+    va: str,
+    color: str,
+    size: float = FONT,
+) -> None:
     ax.text(
         x,
         y,
@@ -194,7 +236,9 @@ def _text(ax: plt.Axes, x: float, y: float, text: str, ha: str, va: str, color: 
     )
 
 
-def _gapped(items: list[tuple[str, int]], y_top: float, y_bottom: float, gap: float) -> dict[str, tuple[float, float]]:
+def _gapped(
+    items: list[tuple[str, int]], y_top: float, y_bottom: float, gap: float
+) -> dict[str, tuple[float, float]]:
     """Top-to-bottom boxes. Values are (bottom, top) in inches."""
     total = sum(count for _, count in items)
     usable = (y_top - y_bottom) - gap * (len(items) - 1)
@@ -213,7 +257,16 @@ def _gapped(items: list[tuple[str, int]], y_top: float, y_bottom: float, gap: fl
 
 
 def _header(ax: plt.Axes, x: float, y_top: float, title: str, subtitle: str = "") -> None:
-    _text(ax, x, y_top + (0.22 if subtitle else 0.08), title, "center", "bottom", HEADER, HEADER_SIZE)
+    _text(
+        ax,
+        x,
+        y_top + (0.22 if subtitle else 0.08),
+        title,
+        "center",
+        "bottom",
+        HEADER,
+        HEADER_SIZE,
+    )
     if subtitle:
         _text(ax, x, y_top + 0.07, subtitle, "center", "bottom", HEADER, HEADER_SIZE)
 
@@ -263,13 +316,18 @@ def draw_sankey(counts: dict, out: Path) -> list[str]:
     lift = counts["lift"]
     flows = _stage2(counts)
     # Inches. Nodes are narrow; thick-flow labels sit on the bands.
-    x_source = (0.10, 0.34)
-    x_mid = (1.38, 1.56)
-    x_right = (2.48, 2.66)
-    y_top = 2.48
-    gap = 0.05
-    order = [("mapped", lift["mapped"]), ("absent", lift["absent"]), ("undetermined", lift["undetermined"])]
-    stage1 = _gapped(order, y_top, 0.18, gap)
+    x_source = (0.16, 0.40)
+    x_mid = (1.42, 1.64)
+    x_right = (2.50, 2.72)
+    y_top = 2.42
+    # Extra separation so the 15-element band does not visually join Absent.
+    gap = 0.09
+    order = [
+        ("mapped", lift["mapped"]),
+        ("absent", lift["absent"]),
+        ("undetermined", lift["undetermined"]),
+    ]
+    stage1 = _gapped(order, y_top, 0.22, gap)
     heights = {key: top - bot for key, (bot, top) in stage1.items()}
     y = y_top
     slices: dict[str, tuple[float, float]] = {}
@@ -278,20 +336,25 @@ def draw_sankey(counts: dict, out: Path) -> list[str]:
         y -= heights[key]
     source_bot = y
 
-    _node(ax, *x_source, source_bot, y_top, SOURCE, SOURCE, 0)
-    _text(ax, sum(x_source) / 2, (source_bot + y_top) / 2, str(n), "center", "center", WHITE, 8)
+    _node(ax, *x_source, source_bot, y_top, SANKEY_COLORS["source"])
 
-    colors = {"mapped": MAPPED, "absent": TERMINAL, "undetermined": TERMINAL}
     names = {"mapped": "Mapped", "absent": "Absent", "undetermined": "Undetermined"}
-    edges = {"mapped": MAPPED, "absent": TERMINAL_EDGE, "undetermined": TERMINAL_EDGE}
     for key, _count in order:
         bot, top = stage1[key]
-        _ribbon(ax, x_source[1], x_mid[0], *slices[key], bot, top, colors[key])
-        _node(ax, *x_mid, bot, top, colors[key], edges[key], 0 if key == "mapped" else 0.45)
+        fill = SANKEY_COLORS[key]
+        _ribbon(ax, x_source[1], x_mid[0], *slices[key], bot, top, fill)
+        _node(ax, *x_mid, bot, top, fill)
         if key == "undetermined":
-            _text(ax, x_mid[1] + 0.06, (bot + top) / 2, _label(names[key], lift[key], n), "left", "center", TEXT)
+            _text(
+                ax,
+                x_mid[1] + 0.06,
+                (bot + top) / 2,
+                _label(names[key], lift[key], n),
+                "left",
+                "center",
+                TEXT,
+            )
         else:
-            ink = WHITE if key == "mapped" else TEXT
             _text(
                 ax,
                 (x_source[1] + x_mid[0]) / 2,
@@ -299,30 +362,39 @@ def draw_sankey(counts: dict, out: Path) -> list[str]:
                 _label(names[key], lift[key], n),
                 "center",
                 "center",
-                ink,
+                _ink(fill),
             )
 
     m_bot, m_top = stage1["mapped"]
-    cursor = m_top
-    left_slices: dict[str, tuple[float, float]] = {}
-    for key, count, _name, _fill in flows:
-        height = (m_top - m_bot) * count / lift["mapped"]
-        left_slices[key] = (cursor - height, cursor)
-        cursor -= height
-    right = _gapped([(key, count) for key, count, _name, _fill in flows], m_top, m_bot, 0.035)
-    for key, count, name, fill in flows:
+    # Same vertical span at both ends, so the split is a straight band rather than a wedge.
+    right = _gapped([(key, count) for key, count, _name, _fill in flows], m_top, m_bot, 0.02)
+    for key, count, name, _fill in flows:
         bot, top = right[key]
-        edge = BLACK if fill == BLACK else TERMINAL_EDGE
-        _ribbon(ax, x_mid[1], x_right[0], *left_slices[key], bot, top, fill)
-        _node(ax, *x_right, bot, top, fill, edge, 0 if fill == BLACK else 0.45)
-        if key == "present" or (key == "no_hit" and top - bot < 0.28):
-            _text(ax, x_right[1] + 0.06, top, _label(name, count, lift["mapped"]), "left", "top", TEXT)
+        fill = SANKEY_COLORS[key]
+        _ribbon(ax, x_mid[1], x_right[0], bot, top, bot, top, fill)
+        _node(ax, *x_right, bot, top, fill)
+        if top - bot < 0.28:
+            _text(
+                ax,
+                x_right[1] + 0.06,
+                top,
+                _label(name, count, lift["mapped"]),
+                "left",
+                "top",
+                TEXT,
+            )
         else:
-            ink = WHITE if fill == BLACK else TEXT
-            y_label = (left_slices[key][0] + left_slices[key][1] + bot + top) / 4
-            _text(ax, (x_mid[1] + x_right[0]) / 2, y_label, _label(name, count, lift["mapped"]), "center", "center", ink)
+            _text(
+                ax,
+                (x_mid[1] + x_right[0]) / 2,
+                (bot + top) / 2,
+                _label(name, count, lift["mapped"]),
+                "center",
+                "center",
+                _ink(fill),
+            )
 
-    _header(ax, sum(x_source) / 2, y_top, "chr8 RE1")
+    _header(ax, sum(x_source) / 2, y_top, "chr8 RE1", f"n = {n}")
     _header(ax, sum(x_mid) / 2, y_top, "Liftover")
     _header(ax, sum(x_right) / 2, y_top, "FIMO", "of mapped")
     return _save(fig, out / "chr8_pilot_sankey")
@@ -336,35 +408,39 @@ def draw_alluvial(counts: dict, out: Path) -> list[str]:
     flows = _stage2(counts)
     x_left = (1.02, 1.36)
     x_right = (2.12, 2.46)
-    y_top = 2.46
+    y_top = 2.42
     stage1 = _gapped(
-        [("mapped", lift["mapped"]), ("absent", lift["absent"]), ("undetermined", lift["undetermined"])],
+        [
+            ("mapped", lift["mapped"]),
+            ("absent", lift["absent"]),
+            ("undetermined", lift["undetermined"]),
+        ],
         y_top,
-        0.20,
-        0.045,
+        0.22,
+        0.09,
     )
     faces = {"mapped": MAPPED, "absent": TERMINAL, "undetermined": TERMINAL}
-    edges = {"mapped": MAPPED, "absent": TERMINAL_EDGE, "undetermined": TERMINAL_EDGE}
     names = {"mapped": "Mapped", "absent": "Absent", "undetermined": "Undetermined"}
     for key, (bot, top) in stage1.items():
-        _node(ax, *x_left, bot, top, faces[key], edges[key], 0 if key == "mapped" else 0.45)
-        _text(ax, x_left[0] - 0.07, (bot + top) / 2, _label(names[key], lift[key], n), "right", "center", TEXT)
+        _node(ax, *x_left, bot, top, faces[key])
+        _text(
+            ax,
+            x_left[0] - 0.07,
+            (bot + top) / 2,
+            _label(names[key], lift[key], n),
+            "right",
+            "center",
+            TEXT,
+        )
 
     m_bot, m_top = stage1["mapped"]
-    cursor = m_top
-    left_slices: dict[str, tuple[float, float]] = {}
-    for key, count, _name, _fill in flows:
-        height = (m_top - m_bot) * count / lift["mapped"]
-        left_slices[key] = (cursor - height, cursor)
-        cursor -= height
-    right = _gapped([(key, count) for key, count, _name, _fill in flows], m_top, m_bot, 0.03)
+    right = _gapped([(key, count) for key, count, _name, _fill in flows], m_top, m_bot, 0.02)
     for key, count, name, fill in flows:
         bot, top = right[key]
-        edge = BLACK if fill == BLACK else TERMINAL_EDGE
-        _ribbon(ax, x_left[1], x_right[0], *left_slices[key], bot, top, fill)
-        _node(ax, *x_right, bot, top, fill, edge, 0 if fill == BLACK else 0.45)
-        anchor_y = top if key == "present" else (bot + top) / 2
-        anchor_va = "top" if key == "present" else "center"
+        _ribbon(ax, x_left[1], x_right[0], bot, top, bot, top, fill)
+        _node(ax, *x_right, bot, top, fill)
+        anchor_y = top if top - bot < 0.28 else (bot + top) / 2
+        anchor_va = "top" if top - bot < 0.28 else "center"
         _text(
             ax,
             x_right[1] + 0.07,
@@ -375,7 +451,7 @@ def draw_alluvial(counts: dict, out: Path) -> list[str]:
             TEXT,
         )
 
-    _header(ax, sum(x_left) / 2, y_top, "Liftover")
+    _header(ax, sum(x_left) / 2, y_top, "Liftover", f"n = {n}")
     _header(ax, sum(x_right) / 2, y_top, "FIMO", "of mapped")
     return _save(fig, out / "chr8_pilot_alluvial")
 
@@ -384,15 +460,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scores", type=Path, default=DEFAULT_SCORES, help="fimo_scores.csv")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="directory for PDF and PNG")
-    parser.add_argument("--use-fallback", action="store_true", help="draw FALLBACK_COUNTS instead of the CSV")
+    parser.add_argument(
+        "--use-fallback",
+        action="store_true",
+        help="draw FALLBACK_COUNTS instead of the CSV",
+    )
     args = parser.parse_args(argv)
     _style()
     counts, source = load_counts(args.scores, args.use_fallback)
     lift, fimo = counts["lift"], counts["fimo"]
     print(f"Counts from {source}")
     print(f"  {counts['n']} elements")
-    print(f"  mapped {lift['mapped']}  absent {lift['absent']}  undetermined {lift['undetermined']}")
-    print(f"  motif present {fimo['present']}  motif absent {fimo['absent']}  no hit {fimo['no_hit']}")
+    print(
+        f"  mapped {lift['mapped']}  absent {lift['absent']}  "
+        f"undetermined {lift['undetermined']}"
+    )
+    print(
+        f"  motif present {fimo['present']}  motif absent {fimo['absent']}  "
+        f"no hit {fimo['no_hit']}"
+    )
     warnings = draw_sankey(counts, args.out) + draw_alluvial(counts, args.out)
     for name in ("chr8_pilot_sankey", "chr8_pilot_alluvial"):
         print(args.out / f"{name}.pdf")
