@@ -22,7 +22,10 @@ CHAIN_PATHS = {
 GENOME_PATHS = {species: RAW_DIR / "genomes" / f"{species}.fa" for species in CHAIN_PATHS}
 
 ELEMENT_LENGTH = 200
-MOTIF_SPAN = (91, 111)  # Zero-based, BOTH endpoints inclusive: 21 bases.
+# Authors select FIMO positions 91..111 (ONE-based inclusive). In our
+# zero-based inclusive convention this is 90..110; BED/Python slice [90,111).
+# https://github.com/tewhey-lab/duoREST/blob/main/README.md#L180
+MOTIF_SPAN = (90, 110)
 M_VALUE = 20.86
 CELL_TYPES = ["GM12878", "HepG2", "K562", "SK-N-SH"]
 JASPAR_ID = "MA0138.2"
@@ -41,12 +44,13 @@ HG19_REPEATS = RAW_DIR / "repeats" / "hg19.rmsk.txt.gz"
 HG38_ELEMENTS = PROCESSED_DIR / "elements_hg38.csv"
 TARGET_SPECIES = {"rheMac10", "mm39", "canFam6", "bosTau9", "monDom5"}
 EXPECTED_ELEMENT_COUNT = 8436
-# Week 2 pilot: canonical elements only, using verified hg38 coordinates.
+# Canonical mouse-comparison pilot: canonical elements only, using verified hg38 coordinates.
 PILOT_CHROM = "chr8"
 # chr8 sweep: 0.5 maps 227; 0.2/0.1 add mostly >20%-distorted spans (only 2 stable gains).
 MINMATCH_CROSS_SPECIES = 0.5
 # Adjacent-flank sweep at the shared minMatch: 500/1000/2000 bp yielded
-# 9/4/4 valid pairs among 158 pilot ABSENT elements. Selected before FIMO scoring.
+# 9/4/4 valid pairs; repeated on the corrected 157-element cohort.
+# The 500 bp choice was originally made before inspecting FIMO scores.
 RESCUE_FLANK_BP = 500
 MINMATCH_CROSS_SPECIES_RATIONALE = (
     "Recommend 0.5 for this mouse pilot: 227/390 map (58.21%), with 163 spans "
@@ -68,8 +72,17 @@ MPRA_REPRESSION_COLUMNS: dict[str, str | None] = dict.fromkeys(CELL_TYPES)
 MPRA_LAYOUT = "wide"  # "long" uses cell_type and repression in MPRA_COLUMNS.
 MPRA_SEPARATOR = "\t"
 
-# Choose and record the actual hg38 track URLs in data/README.md before querying.
-BIGWIG_URLS: dict[str, str | None] = {"phyloP": None, "phastCons": None}
+# Filenames confirmed in the UCSC hg38 directory listings; range reads only.
+CONSERVATION_TRACK = "Hiller Lab 470 Mammals"
+CONSERVATION_ALIGNED_GENOMES = 470
+CONSERVATION_SPECIES_COUNT = 431
+CONSERVATION_TRACK_SOURCE = "https://genome.ucsc.edu/cgi-bin/hgTrackUi?db=hg38&g=cons470way"
+BIGWIG_URLS: dict[str, str | None] = {
+    "phyloP": "http://hgdownload.soe.ucsc.edu/goldenPath/hg38/phyloP470way/hg38.phyloP470way.bw",
+    "phastCons": (
+        "http://hgdownload.soe.ucsc.edu/goldenPath/hg38/phastCons470way/hg38.phastCons470way.bw"
+    ),
+}
 
 # Operational defaults, NOT verified biological cutoffs. Record overrides.
 CDHIT_IDENTITY = 0.95
