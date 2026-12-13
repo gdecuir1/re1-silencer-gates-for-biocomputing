@@ -1,0 +1,20 @@
+{
+  "algorithm": "sha256",
+  "artifacts": 4,
+  "byte_identical": true,
+  "command": "make dataset PYTHON=.venv/bin/python",
+  "first_run": {
+    "data/processed/analysis_dataset.csv": "f02126dfbc04f130882a4d34b56b23ee7a534185a90a1bb5c3b6a310ffc561ab",
+    "data/processed/analysis_dataset_contexts.csv": "448a63602e9adc55a015c9d6a0dd6f43054405b37e11309b039df39d1b9a66ad",
+    "data/processed/analysis_dataset_manifest.json": "5f2c7baefbcd535104066055aea30a7b35bcfde6f5390e8f6f66ca4a79967001",
+    "results/tables/analysis_dataset.md": "9a0bd7c8c1b650dd96478dd6619e7872b561b53d755a92f96e56513e53b761da"
+  },
+  "scope": "Same local inputs and software; two full dataset builds, no cached dataset reuse.",
+  "second_run": {
+    "data/processed/analysis_dataset.csv": "f02126dfbc04f130882a4d34b56b23ee7a534185a90a1bb5c3b6a310ffc561ab",
+    "data/processed/analysis_dataset_contexts.csv": "448a63602e9adc55a015c9d6a0dd6f43054405b37e11309b039df39d1b9a66ad",
+    "data/processed/analysis_dataset_manifest.json": "5f2c7baefbcd535104066055aea30a7b35bcfde6f5390e8f6f66ca4a79967001",
+    "results/tables/analysis_dataset.md": "9a0bd7c8c1b650dd96478dd6619e7872b561b53d755a92f96e56513e53b761da"
+  },
+  "stdout_identical": true
+}

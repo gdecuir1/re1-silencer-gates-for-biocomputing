@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="720pt" height="460.8pt" viewBox="0 0 720 460.8" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-11-11T21:00:43.623530</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 460.8 
+L 720 460.8 
+L 720 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 42.21 102.625943 
+L 86.436 102.625943 
+L 86.436 328.175417 
+L 42.21 328.175417 
+z
+" clip-path="url(#p3498ff5369)" style="fill: #352384"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 86.436 102.625943 
+C 193.599 102.625943 217.413 102.625943 324.576 102.625943 
+L 324.576 229.280648 
+C 217.413 229.280648 193.599 229.280648 86.436 229.280648 
+z
+" clip-path="url(#p3498ff5369)" style="fill: #087baf"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 86.436 229.280648 
+C 193.599 229.280648 217.413 239.690623 324.576 239.690623 
+L 324.576 330.488745 
+C 217.413 330.488745 193.599 320.078769 86.436 320.078769 
+z
+" clip-path="url(#p3498ff5369)" style="fill: #e5a100"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 86.436 320.078769 
+C 193.599 320.078769 217.413 347.838704 324.576 347.838704 
+L 324.576 355.935352 
+C 217.413 355.935352 193.599 328.175417 86.436 328.175417 
+z
+" clip-path="url(#p3498ff5369)" style="fill: #c96eaa"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 324.576 102.625943 
+L 528.696 102.625943 
+L 528.696 119.975903 
+L 324.576 119.975903 
+z
+" clip-path="url(#p3498ff5369)" style="fill: #009d83"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 324.576 121.710899 
+L 528.696 121.710899 
+L 528.696 231.015644 
+L 324.576 231.015644 
+z
+" clip-path="url(#p3498ff5369)" style="fill: #55b3df"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(42.21 78.161827)">chr8 RE1</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(42.21 91.363975)">n = 390</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: middle" x="256.536" y="92.465049" transform="rotate(-0 256.536 92.465049)">LiftOver</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(412.775141 78.160967)">FIMO</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(396.999594 91.363975)">of mapped</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #ffffff" transform="translate(180.128922 162.210073)">Mapped</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #ffffff" transform="translate(168.094234 175.412221)">219 (56.2%)</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #252525" transform="translate(141.710562 276.141474)">Neither track mapped</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #252525" transform="translate(168.094234 289.343622)">157 (40.3%)</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(334.782 348.143806)">Undetermined</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(334.782 361.345954)">14 (3.6%)</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(538.902 107.5577)">Motif present</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'" transform="translate(538.902 120.759849)">30 (13.7%)</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #183e50" transform="translate(366.346547 172.620049)">Below motif threshold</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #183e50" transform="translate(392.626234 185.822197)">189 (86.3%)</text>
+   </g>
+  </g>
+  <g id="text_9">
+   <text style="font-weight: 700; font-size: 18px; font-family: 'DejaVu Sans'; text-anchor: start" x="39.6" y="32.109188" transform="rotate(-0 39.6 32.109188)">Mouse pilot: mapping and motif scans</text>
+  </g>
+  <g id="text_10">
+   <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #555555" x="39.6" y="45.1584" transform="rotate(-0 39.6 45.1584)">Corrected motif coordinates · hg38 → mm39</text>
+  </g>
+  <g id="text_11">
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #444444" x="39.6" y="396.288" transform="rotate(-0 39.6 396.288)">Mapping percentages: all pilot elements. FIMO percentages: mapped elements only.</text>
+  </g>
+  <g id="text_12">
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #444444" x="39.6" y="414.72" transform="rotate(-0 39.6 414.72)">Raw window scans, not final retention/nonretention calls. Mapping failure does not prove loss.</text>
+  </g>
+  <g id="text_13">
+   <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #666666" x="39.6" y="433.152" transform="rotate(-0 39.6 433.152)">Sources: orthologs.mm39.csv and fimo_scores.csv · MA0138.2 · score threshold ≥20.86</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p3498ff5369">
+   <rect x="25.2" y="78.336" width="680.4" height="285.696"/>
+  </clipPath>
+ </defs>
+</svg>

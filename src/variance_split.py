@@ -447,11 +447,26 @@ def cancer_table(frame):
 
 
 def draw(table, directory):
-    """Plot the four full-grid response decompositions without refitting them."""
-    # Keep the reduced cancer-line refits out of the full-grid comparison.
-    shares = table.loc[table.record.eq("median_ss") & table.fit.eq("four_lines")].pivot(
-        index="outcome", columns="component", values="share"
-    ).loc[list(OUTCOMES), ["cell_type", "enhancer", LEFTOVER]]
+    """Plot the four full-grid decompositions, each dynamic-range row beside its refit."""
+    def _pivot(mask):
+        return table.loc[mask].pivot(
+            index="outcome", columns="component", values="share"
+        )[["cell_type", "enhancer", LEFTOVER]]
+
+    full = _pivot(table.record.eq("median_ss") & table.fit.eq("four_lines"))
+    # The refit drops GM12878, the only non-cancer line, and covers dynamic range only.
+    refit = _pivot(table.record.eq("median_ss_cancer"))
+    # Each dynamic-range response sits directly above its refit so the shift is adjacent.
+    rows = [
+        (full.loc["median_on"], "ON\nmixed references"),
+        (full.loc["median_on_scrambled"], "ON\nscrambled only"),
+        (full.loc["median_dynamic_range"], "Dynamic range\nmixed references"),
+        (refit.loc["median_dynamic_range"], "GM12878 removed"),
+        (full.loc["median_dr_scrambled"], "Dynamic range\nscrambled only"),
+        (refit.loc["median_dr_scrambled"], "GM12878 removed"),
+    ]
+    shares = pd.DataFrame([row for row, _ in rows]).reset_index(drop=True)
+    labels = [label for _, label in rows]
     if not np.isfinite(shares.to_numpy()).all() or not np.allclose(shares.sum(axis=1), 1):
         raise ValueError("Figure requires complete response shares summing to one")
     directory.mkdir(parents=True, exist_ok=True)
@@ -464,8 +479,8 @@ def draw(table, directory):
     }
     paths = []
     with plt.rc_context(style):
-        fig, ax = plt.subplots(figsize=(4.0, 4.2))
-        fig.subplots_adjust(left=0.31, right=0.94, top=0.81, bottom=0.43)
+        fig, ax = plt.subplots(figsize=(4.0, 5.4))
+        fig.subplots_adjust(left=0.31, right=0.94, top=0.855, bottom=0.335)
         left = np.zeros(len(shares))
         for component, label, color in (
             ("cell_type", "Cell line", "#0072B2"),
@@ -475,36 +490,39 @@ def draw(table, directory):
             widths = shares[component].to_numpy() * 100
             ax.barh(range(len(shares)), widths, left=left, height=0.65, color=color, label=label)
             # Small segments remain visible without squeezing unreadable numbers into them.
-            for row, (start, width) in enumerate(zip(left, widths, strict=True)):
+            for row, (start_x, width) in enumerate(zip(left, widths, strict=True)):
                 if width >= 15:
                     ax.text(
-                        start + width / 2, row, f"{width:.2f}%", ha="center", va="center",
+                        start_x + width / 2, row, f"{width:.2f}%", ha="center", va="center",
                         color="#222222" if component == LEFTOVER else "white", fontsize=8,
                     )
             left += widths
-        ax.set_yticks(range(len(shares)), [
-            "ON\nmixed references", "Dynamic range\nmixed references",
-            "ON\nscrambled only", "Dynamic range\nscrambled only",
-        ])
+        ax.set_yticks(range(len(shares)), labels)
+        # Separate the two ON responses from each dynamic-range pair.
+        for boundary in (1.5, 3.5):
+            ax.axhline(boundary, color="#DDDDDD", linewidth=0.8, zorder=0)
         ax.invert_yaxis()
         ax.set_xlim(0, 100)
         ax.set_xticks([0, 25, 50, 75, 100])
         ax.set_xlabel("Share of total sum of squares\n(%)")
         ax.tick_params(axis="y", length=0)
         ax.spines["left"].set_visible(False)
-        fig.suptitle("Cell-line and enhancer shares", y=0.97, fontsize=10)
+        fig.suptitle("Cell-line and enhancer shares", y=0.975, fontsize=10)
         fig.text(
-            0.05, 0.90, "Four cell lines × five enhancers; 20 medians per response", fontsize=8,
+            0.05, 0.925,
+            "Four cell lines \u00d7 five enhancers; 20 medians per response",
+            fontsize=8,
         )
         fig.legend(
-            loc="lower center", bbox_to_anchor=(0.52, 0.16), frameon=False,
+            loc="lower center", bbox_to_anchor=(0.52, 0.125), frameon=False,
             ncol=1, fontsize=8,
         )
         fig.text(
-            0.05, 0.035,
-            "One median per context: interaction and noise cannot\n"
-            "be separated. Mixed references include NegCtrl fallback.\n"
-            "Descriptive decomposition; no interaction significance test.",
+            0.05, 0.025,
+            "Refits drop GM12878, the only non-cancer line (15 medians),\n"
+            "and cover dynamic range only. One median per context, so\n"
+            "interaction and noise cannot be separated. Mixed references\n"
+            "include NegCtrl fallback. Descriptive; no significance test.",
             fontsize=8, linespacing=1.5,
         )
         for ext in ("png", "pdf", "svg"):
