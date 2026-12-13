@@ -38,6 +38,9 @@ ENHANCERS = ("En02", "En09", "En11", "En19", "En21")
 LEFTOVER = "interaction + residual noise (not separable, 1 obs/cell)"
 BASIS = "arithmetic, not a test"
 DR_OUTCOMES = ("median_dynamic_range", "median_dr_scrambled")
+CANCER_CELLS = ("HepG2", "K562", "SK-N-SH")
+FOUR_LINE = {"n": 20, "cell": 3, "enhancer": 4, "leftover": 12, "model": 19}
+CANCER_LINE = {"n": 15, "cell": 2, "enhancer": 4, "leftover": 8, "model": 14}
 DR_WORDING = (
     "Dynamic range is not attributable to either factor. "
     "The inseparable bucket is the largest share."
@@ -114,11 +117,11 @@ def require_complete(frame):
     return counts
 
 
-def _balanced_squares(values, cell, enhancer):
+def _balanced_squares(values, cell, enhancer, n):
     """Main-effect sums of squares for one observation per cell."""
     y = np.asarray(values, dtype=np.float64)
-    if not np.isfinite(y).all() or len(y) != 20:
-        raise ValueError("Sum of squares requires 20 finite observations")
+    if not np.isfinite(y).all() or len(y) != n:
+        raise ValueError(f"Sum of squares requires {n} finite observations")
     grand = float(y.mean())
     ss_total = float(np.sum((y - grand) ** 2))
     if ss_total == 0:
@@ -136,7 +139,7 @@ def _balanced_squares(values, cell, enhancer):
     return ss_total, ss_cell, ss_enhancer, ss_leftover
 
 
-def _matches_ols(frame, column, squares):
+def _matches_ols(frame, column, squares, model_df):
     """Require the OLS formula to reproduce the balanced main-effect SS."""
     ss_total, ss_cell, ss_enhancer, ss_leftover = squares
     work = frame[["cell_type", "enhancer", column]].rename(columns={column: "y"})
@@ -151,23 +154,27 @@ def _matches_ols(frame, column, squares):
     for name, expected in compared.items():
         if not np.isclose(table.loc[name, "sum_sq"], expected, rtol=1e-10, atol=1e-12):
             raise ValueError(f"OLS sum of squares for {column} {name} disagrees")
-    if int(full.df_resid) != 0 or int(full.df_model) != 19:
-        raise ValueError("Saturated context model is not 19 parameters with no residual df")
+    if int(full.df_resid) != 0 or int(full.df_model) != model_df:
+        raise ValueError(
+            f"Saturated context model is not {model_df} parameters with no residual df"
+        )
     if full.ssr > 1e-8 * ss_total:
         raise ValueError("Saturated model left residual variance")
     if not np.isclose(additive.ssr, ss_leftover, rtol=1e-10, atol=1e-12):
         raise ValueError("Additive residual is not the inseparable bucket")
 
 
-def decompose(frame, column, n):
+def decompose(frame, column, n, design):
     """Cell share, enhancer share, and the inseparable leftover share."""
-    squares = _balanced_squares(frame[column], frame.cell_type, frame.enhancer)
-    _matches_ols(frame, column, squares)
+    if n != design["n"]:
+        raise ValueError(f"{column} has n={n}; this design requires {design['n']}")
+    squares = _balanced_squares(frame[column], frame.cell_type, frame.enhancer, design["n"])
+    _matches_ols(frame, column, squares, design["model"])
     ss_total, ss_cell, ss_enhancer, ss_leftover = squares
     rows = [
-        ("cell_type", 3, ss_cell),
-        ("enhancer", 4, ss_enhancer),
-        (LEFTOVER, 12, ss_leftover),
+        ("cell_type", design["cell"], ss_cell),
+        ("enhancer", design["enhancer"], ss_enhancer),
+        (LEFTOVER, design["leftover"], ss_leftover),
     ]
     return [
         {
@@ -211,7 +218,9 @@ def tracks_axis(rows):
 
 def variance_table(frame, counts):
     """Four separate median fits, plus whether their larger main effect agrees."""
-    grouped = [(outcome, decompose(frame, outcome, counts[outcome])) for outcome in OUTCOMES]
+    grouped = [
+        (outcome, decompose(frame, outcome, counts[outcome], FOUR_LINE)) for outcome in OUTCOMES
+    ]
     winners = {outcome: larger_main_effect(rows) for outcome, rows in grouped}
     disagree = len(set(winners.values())) > 1
     records = []
@@ -229,6 +238,7 @@ def variance_table(frame, counts):
             records.append(
                 {
                     "record": "median_ss",
+                    "fit": "four_lines",
                     **row,
                     "larger_main_effect": winners[outcome],
                     "larger_main_effect_basis": BASIS,
@@ -320,7 +330,7 @@ def fallback_table(regions, regions_text):
         print(f"fraction_negctrl: n={int(frame.fraction_negctrl.notna().sum())}")
         return None, None
     print(f"fraction_negctrl: n={len(frame)}")
-    split = decompose(frame, "fraction_negctrl", len(frame))
+    split = decompose(frame, "fraction_negctrl", len(frame), FOUR_LINE)
     flag = tracks_axis(split)
     contexts = frame[
         [
@@ -384,6 +394,54 @@ def fallback_wording(frame, medians, fallback):
     )
 
 
+def cancer_lines(frame):
+    """HepG2, K562, and SK-N-SH only. Stop if any of those 15 contexts is missing."""
+    kept = frame[frame.cell_type.isin(CANCER_CELLS)].reset_index(drop=True)
+    expected = {(cell, enhancer) for cell in CANCER_CELLS for enhancer in ENHANCERS}
+    present = set(zip(kept.cell_type, kept.enhancer, strict=True))
+    if kept.duplicated(["cell_type", "enhancer"]).any() or present != expected:
+        for cell, enhancer in sorted(expected - present):
+            print(f"missing cancer-line context: {cell}/{enhancer}")
+        print("Not fitting a further reduced design.")
+        raise SystemExit(1)
+    blocked = False
+    for column in DR_OUTCOMES:
+        observed = kept[column].notna()
+        print(f"{column} without GM12878: n={int(observed.sum())}")
+        if int(observed.sum()) < CANCER_LINE["n"]:
+            blocked = True
+            print(f"{column}: not fitting a further reduced design.")
+            for cell, enhancer in kept.loc[~observed, ["cell_type", "enhancer"]].itertuples(
+                index=False
+            ):
+                print(f"missing {column}: {cell}/{enhancer}")
+    if blocked:
+        raise SystemExit(1)
+    return kept
+
+
+def cancer_table(frame):
+    """Refit the two dynamic-range medians. ON medians stay on all four lines."""
+    records = []
+    for outcome in DR_OUTCOMES:
+        rows = decompose(frame, outcome, CANCER_LINE["n"], CANCER_LINE)
+        for row in rows:
+            records.append(
+                {
+                    "record": "median_ss_cancer",
+                    "fit": "cancer_lines_drop_GM12878",
+                    **row,
+                    "larger_main_effect": larger_main_effect(rows),
+                    "larger_main_effect_basis": BASIS,
+                    "wording": (
+                        "Cancer-line refit drops GM12878. "
+                        "df: cell 2, enhancer 4, leftover 8, total 14."
+                    ),
+                }
+            )
+    return pd.DataFrame(records)
+
+
 def publish(table, path=OUT):
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="variance-split-", dir=path.parent) as tmp:
@@ -396,6 +454,7 @@ def main():
     frame, text = read_regions()
     counts = require_complete(frame)
     medians, disagree, winners = variance_table(frame, counts)
+    cancer = cancer_table(cancer_lines(frame))
     fallback, flag = fallback_table(frame, text)
     note = ""
     if fallback is not None:
@@ -410,7 +469,10 @@ def main():
         ), medians, fallback)
         fallback = fallback.copy()
         fallback["wording"] = note
-    table = pd.concat([medians, fallback], ignore_index=True) if fallback is not None else medians
+    pieces = [medians, cancer]
+    if fallback is not None:
+        pieces.append(fallback)
+    table = pd.concat(pieces, ignore_index=True)
     publish(table)
     for outcome in OUTCOMES:
         rows = medians[medians.outcome.eq(outcome)]
@@ -428,6 +490,28 @@ def main():
         "larger_main_effect labels disagree across the four medians "
         f"({BASIS}): {disagree}"
     )
+    print(
+        "Cancer-line refit drops GM12878 from the two dynamic-range medians only. "
+        "df: cell 2, enhancer 4, leftover 8, total 14. "
+        "median_on and median_on_scrambled stay on all four lines."
+    )
+    for outcome in DR_OUTCOMES:
+        full = medians[medians.outcome.eq(outcome)]
+        reduced = cancer[cancer.outcome.eq(outcome)]
+        full_share = dict(zip(full.component, full.share, strict=True))
+        reduced_share = dict(zip(reduced.component, reduced.share, strict=True))
+        print(
+            f"{outcome} four lines (n=20, df cell 3, enhancer 4, leftover 12, total 19): "
+            f"cell_type={full_share['cell_type']:.4f}  "
+            f"enhancer={full_share['enhancer']:.4f}  "
+            f"{LEFTOVER}={full_share[LEFTOVER]:.4f}"
+        )
+        print(
+            f"{outcome} cancer lines (n=15, df cell 2, enhancer 4, leftover 8, total 14): "
+            f"cell_type={reduced_share['cell_type']:.4f}  "
+            f"enhancer={reduced_share['enhancer']:.4f}  "
+            f"{LEFTOVER}={reduced_share[LEFTOVER]:.4f}"
+        )
     if flag is None:
         print("NegCtrl fallback fraction: unavailable")
     elif note:

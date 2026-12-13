@@ -1,7 +1,7 @@
 PYTHON ?= python
 CONDA ?= conda
 
-.PHONY: env assembly-check lift pilot pilot-mouse pilot-orthologs pilot-fimo pilot-rescue pilot-validate scoring-validation dataset gate-metrics variance-split conservation validate-models test lint clean
+.PHONY: env assembly-check lift pilot pilot-mouse pilot-orthologs pilot-fimo pilot-rescue pilot-validate scoring-validation dataset gate-metrics variance-split control-distributions conservation validate-models test lint clean
 
 # Environment and explicit input acquisition
 # Data targets below are offline; fetch commands are separate:
@@ -76,6 +76,11 @@ gate-metrics:
 # One observation per context, so interaction and residual stay one bucket.
 variance-split:
 	$(PYTHON) -m src.variance_split
+
+# GM12878 control spread versus the other lines. Cutoff is fixed in the module.
+# The figure is written after the verdict and is not used to choose it.
+control-distributions:
+	$(PYTHON) -m src.control_distributions
 
 # Conservation: cached features -> corrected sanity gate -> join -> endpoint previews
 # Missing or changed extraction snapshots fail; this target never re-extracts.
