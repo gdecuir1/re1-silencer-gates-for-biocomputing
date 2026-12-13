@@ -48,6 +48,7 @@ def classify_element(states: Mapping[str, OrthologState | str]) -> Classificatio
     Raises:
         ValueError: A species is missing/extra or a state is invalid.
     """
+    # Require explicit evidence for every species rather than filling gaps with absence.
     missing = config.TARGET_SPECIES - states.keys()
     extra = states.keys() - config.TARGET_SPECIES
     if missing or extra:
@@ -65,7 +66,9 @@ def classify_element(states: Mapping[str, OrthologState | str]) -> Classificatio
     retained = by_state[OrthologState.RETAINED]
     failed = by_state[OrthologState.FAILED_LIFT]
     unscorable = by_state[OrthologState.UNSCORABLE]
+    # No retained motif is interpretable only when mapping and scoring evidence are complete.
     label = "unresolved" if failed or unscorable else "no_observed_outgroup_motif"
+    # Configured rule order defines deepest observed retention, not an inferred ancestral state.
     for candidate, species in config.EVOLUTION_RULES:
         if species.intersection(retained):
             label = candidate
@@ -91,6 +94,7 @@ def classify_matrix(matrix: pd.DataFrame) -> pd.DataFrame:
     calls = [classify_element(row.to_dict()) for _, row in matrix.iterrows()]
     result = matrix.copy()
     result["evolutionary_class"] = [call.evolutionary_class for call in calls]
+    # Keep evidence completeness separate from the retention label.
     result["evidence_complete"] = [
         not (call.failed_lift_species or call.unscorable_species) for call in calls
     ]

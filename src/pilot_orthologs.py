@@ -33,7 +33,9 @@ EXTRACTION_DIR = ROOT / "ortholog_extraction"
 FASTA = ROOT / "orthologs.mm39.fa"
 SIDECAR = ROOT / "orthologs.mm39.csv"
 REPORT = config.TABLES_DIR / "pilot_mouse_orthologs.md"
+# Extra sequence supplies local context without changing the lifted element coordinates.
 PADDING = 15
+# This frozen pilot must retain its original cohort, including failed mappings.
 EXPECTED_PILOT_COUNT = 390
 CALLS = ("MAPPED", "UNDETERMINED", "ABSENT")
 
@@ -46,6 +48,7 @@ def motif_windows(elements: dict, span: tuple[int, int] = config.MOTIF_SPAN) -> 
     21 bp window is carried with the same ID and strand as the full element.
     No coordinate is inferred from the historically named element ID.
     """
+    # Inclusive oligo offsets need a +1 at the BED end; BED itself is half-open.
     a, b = span
     if not (0 <= a <= b < config.ELEMENT_LENGTH and b - a + 1 == 21):
         raise ValueError(f"Expected an inclusive 21 bp motif span within 200 bp; observed {span}")
@@ -55,6 +58,7 @@ def motif_windows(elements: dict, span: tuple[int, int] = config.MOTIF_SPAN) -> 
             raise ValueError(f"Expected a 200 bp nonnegative source interval: {name}: {row}")
         if row["strand"] not in ("+", "-"):
             raise ValueError(f"Invalid source strand for {name}: {row['strand']}")
+        # Reverse-strand oligos count offsets back from the genomic end.
         start, end = (
             (row["start"] + a, row["start"] + b + 1)
             if row["strand"] == "+"
@@ -70,6 +74,7 @@ def write_records(records: dict, path: Path) -> None:
     """Write stable BED6 rows with original element names and no width correction."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as handle:
+        # Stable order makes independent lift runs directly comparable.
         for name, row in sorted(records.items()):
             handle.write(
                 f"{row['chrom']}\t{row['start']}\t{row['end']}\t{name}\t0\t{row['strand']}\n"
@@ -78,6 +83,7 @@ def write_records(records: dict, path: Path) -> None:
 
 def require_partition(source: dict, mapped: dict, unmapped: dict, label: str) -> None:
     """Assert each track accounts for every ID once, including failures with reasons."""
+    # A lost failure record would silently shrink the denominator for mapping success.
     if set(mapped) & set(unmapped) or set(mapped) | set(unmapped) != set(source):
         raise AssertionError(f"{label} outputs must partition all input IDs")
     for name, row in unmapped.items():
@@ -115,6 +121,7 @@ def classify_tracks(
     for name, original in sorted(source.items()):
         element = element_track["mapped"].get(name)
         motif = motif_track["mapped"].get(name)
+        # Two successful lifts are comparable only if the motif lies inside its mapped parent.
         if element and motif:
             if (
                 element["chrom"] != motif["chrom"]
@@ -123,6 +130,7 @@ def classify_tracks(
             ):
                 raise ValueError(f"Discordant jointly lifted tracks for {name}: {element}; {motif}")
             call, reason = "MAPPED", "both_lifted"
+        # A single successful track leaves motif correspondence unresolved.
         elif element:
             call, reason = "UNDETERMINED", "element_only_motif_unmapped"
         elif motif:
@@ -146,6 +154,7 @@ def classify_tracks(
                 **coordinate_fields("hg38_motif", windows[name]),
                 **coordinate_fields("mm39_element", element),
                 **coordinate_fields("mm39_motif", motif),
+                # This width flag marks a 20% departure from 200 bp; it does not reject the mapping.
                 width_outside_160_240=not 160 <= width <= 240 if element else "",
                 element_failure_reason=""
                 if element
@@ -194,6 +203,7 @@ def padded_records(
         ]
         if chrom not in sizes or not 0 <= start < end <= sizes[chrom]:
             raise ValueError(f"Element lies outside the verified mouse genome: {row.element_id}")
+        # Clipping is recorded so boundary elements do not appear to have full padding.
         left, right = max(0, start - padding), min(sizes[chrom], end + padding)
         records[row.element_id] = dict(chrom=chrom, start=left, end=right, strand=strand)
         values = dict(
@@ -225,6 +235,7 @@ def extract(
     retain empty sequence measurements and never appear as fabricated empty FASTA
     records. twoBitToFa handles orientation from BED6 and -noMask removes casing.
     """
+    # Only concordant mappings supply DNA; unresolved rows stay in the audit table.
     records, audit = padded_records(audit, sizes)
     bed = directory / "padded_elements.mm39.bed"
     write_records(records, bed)
@@ -249,6 +260,7 @@ def extract(
         if row.description != row.id or set(dna) - set("ACGTN"):
             raise ValueError(f"Expected bare element ID and uppercase DNA: {row.id}")
         sequences[row.id] = dna
+    # Extraction tools can skip intervals, so successful exit alone is insufficient.
     assert set(sequences) == set(records), "FASTA IDs must equal exactly the MAPPED IDs"
     for index, row in audit.loc[audit.call.eq("MAPPED")].iterrows():
         dna = sequences[row.element_id]
@@ -256,6 +268,7 @@ def extract(
         if len(dna) != expected:
             raise AssertionError(f"{row.element_id}: extracted {len(dna)} bp; expected {expected}")
         audit.at[index, "extracted_length"] = len(dna)
+        # The 50 bp flag records unusually short extracted DNA without discarding it.
         audit.at[index, "sequence_under_50bp"] = len(dna) < 50
         audit.at[index, "sequence_n_bases"] = dna.count("N")
     assert len(sequences) == int(audit.call.eq("MAPPED").sum())
@@ -416,6 +429,7 @@ def main() -> None:
     """Publish only after both-track accounting, containment, and extraction checks pass."""
     FASTA.unlink(missing_ok=True)
     SIDECAR.unlink(missing_ok=True)
+    # Temporary products prevent publishing a FASTA before its checks finish.
     candidate = EXTRACTION_DIR / "orthologs.mm39.fa.tmp"
     candidate_csv = EXTRACTION_DIR / "orthologs.mm39.csv.tmp"
     try:
@@ -430,8 +444,10 @@ def main() -> None:
         EXTRACTION_DIR.mkdir(parents=True, exist_ok=True)
         expected_path = EXTRACTION_DIR / "expected_pilot.hg38.bed"
         pilot.write_bed(expected, expected_path)
+        # Reconstruct the source selection to detect a stale pilot before joining tracks.
         if expected_path.read_bytes() != pilot.BED.read_bytes():
             raise ValueError("Pilot differs from the canonical hg38 inputs; rebuild make pilot")
+        # minMatch measures chain-mapped coverage, not nucleotide identity or motif integrity.
         element = lift_intervals(
             pilot.BED,
             "hg38",
@@ -440,6 +456,7 @@ def main() -> None:
             EXTRACTION_DIR / "element_track",
             min_match=config.MINMATCH_CROSS_SPECIES,
         )
+        # Replay must agree with the published element track before adding motif evidence.
         for key, name in [("mapped", "lifted.mm39.bed"), ("unmapped", "unmapped.hg38.bed")]:
             previous = parse_bed(ROOT / "final" / name, unmapped=key == "unmapped")
             assert element[key] == previous, (
@@ -448,6 +465,7 @@ def main() -> None:
         windows = motif_windows(source)
         window_bed = WINDOW_DIR / "input.hg38.bed"
         write_records(windows, window_bed)
+        # Lift the motif independently: a full-element pass can conceal an unmapped motif.
         motif = lift_intervals(
             window_bed,
             "hg38",
@@ -463,6 +481,7 @@ def main() -> None:
         assert len(audit) == 390 and sum(int(audit.call.eq(c).sum()) for c in CALLS) == 390
         audit = extract(audit, sizes, pilot.GENOMES / "mm39.2bit", EXTRACTION_DIR, candidate)
         audit.to_csv(candidate_csv, index=False)
+        # Record exact inputs so later scoring can reject mismatched generations of outputs.
         fingerprints = {
             "pilot BED": local_md5(pilot.BED),
             "hg38 element CSV": local_md5(config.HG38_ELEMENTS),
@@ -477,6 +496,7 @@ def main() -> None:
             json.dumps(fingerprints, sort_keys=True, indent=2) + "\n"
         )
         text = render(audit, genomes, fingerprints)
+        # Publish final sequence products only after accounting and extraction checks pass.
         candidate.replace(FASTA)
         candidate_csv.replace(SIDECAR)
         REPORT.parent.mkdir(parents=True, exist_ok=True)

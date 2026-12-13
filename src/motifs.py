@@ -24,6 +24,7 @@ def _best_hits(table: pd.DataFrame) -> pd.DataFrame:
     Returns:
         At most one hit per sequence, retaining one-based inclusive coordinates.
     """
+    # Tie-breaking makes the chosen hit reproducible without changing the maximum score.
     return table.sort_values(
         ["score", "p-value", "start", "stop", "strand"],
         ascending=[False, True, True, True, True],
@@ -87,6 +88,7 @@ def score_sequences(
             stdout_path=output_path,
         )
         try:
+            # Chunking bounds memory without setting a biological score cutoff.
             chunks = pd.read_csv(output_path, sep="\t", comment="#", chunksize=50_000)
             for chunk in chunks:
                 require_columns(chunk, HIT_COLUMNS)
@@ -100,14 +102,19 @@ def score_sequences(
                         raise ValueError(f"FIMO returned nonfinite {column}")
                 if not chunk.empty:
                     selected = _best_hits(chunk[HIT_COLUMNS])
+                    # Reduce across chunk boundaries too, so late hits can replace an earlier best
+                    # hit.
                     best = _best_hits(selected if best.empty else pd.concat([best, selected]))
         except pd.errors.EmptyDataError as exc:
             raise ValueError("FIMO produced no TSV header") from exc
     best["sequence_name"] = best["sequence_name"].map(aliases)
     best = best.rename(columns={"sequence_name": "element_id", "p-value": "p_value"})
+    # Keep sequences with no hit visible instead of dropping them from the denominator.
     result = pd.DataFrame({"element_id": list(records)}).merge(best, how="left", on="element_id")
     result["score"] = pd.to_numeric(result["score"])
     result["has_hit"] = result["score"].notna()
+    # The fixed 20.86 score threshold is distinct from a FIMO p-value threshold.
     result["retains_motif"] = result["score"].ge(config.M_VALUE).astype("boolean")
+    # Missing scores remain unknown, not below-threshold motif calls.
     result.loc[~result["has_hit"], "retains_motif"] = pd.NA
     return result

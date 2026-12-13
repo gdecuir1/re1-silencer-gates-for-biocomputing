@@ -30,6 +30,7 @@ def chains(path: Path, chromosomes: set[str]):
             if fields[0] == "chain":
                 if header is not None:
                     raise ValueError("Unterminated chain before next header")
+                # Require the source-forward chain convention used by the projection arithmetic.
                 if len(fields) != 13 or fields[4] != "+" or fields[9] not in {"+", "-"}:
                     raise ValueError("Malformed chain header or unsupported source strand")
                 header = dict(
@@ -61,9 +62,13 @@ def chains(path: Path, chromosomes: set[str]):
                     ds, dt = map(int, fields[1:])
                     if min(ds, dt) < 0:
                         raise ValueError("Negative chain gap")
+                    # Source and target gaps advance independently; a lifted bounding interval can
+                    # contain unaligned bases.
                     source += ds
                     target += dt
                 else:
+                    # Declared half-open endpoints must agree with every block and gap, including
+                    # the final block.
                     if source != header["end"] or target != header["target_end"]:
                         raise ValueError("Chain blocks do not reach declared endpoints")
                     if blocks:
@@ -81,6 +86,7 @@ def intersection(
         raise ValueError("Invalid source interval")
     ends = ends if ends is not None else [block[1] for block in blocks]
     pieces = []
+    # A block ending at the query start has no overlap under half-open coordinates.
     for index in range(bisect.bisect_right(ends, start), len(blocks)):
         a, b, c, _ = blocks[index]
         if a >= end:
@@ -88,8 +94,11 @@ def intersection(
         lo, hi = max(a, start), min(b, end)
         if lo >= hi:
             continue
+        # Project only the intersection inside a gap-free block; never fill gaps by interpolation.
         x, y = c + lo - a, c + hi - a
         if header["strand"] == "-":
+            # Reverse-target chain coordinates must be reflected back to forward-genome BED
+            # coordinates.
             x, y = header["target_size"] - y, header["target_size"] - x
         pieces.append((lo, hi, x, y))
     if not pieces:
@@ -109,6 +118,8 @@ def intersection(
         source_left_trim=pieces[0][0] - start,
         source_right_trim=end - pieces[-1][1],
         block_count=len(pieces),
+        # Coverage must fill both source and target spans; a valid bounding lift alone does not do
+        # this.
         complete=(aligned == end - start == target_end - target_start),
         blocks=json.dumps(pieces, separators=(",", ":")),
     )
@@ -139,6 +150,8 @@ def audit_mappings(requests: list[dict], chain: Path) -> pd.DataFrame:
             if req["source_end"] <= header["start"] or req["source_start"] >= header["end"]:
                 continue
             strand = header["strand"]
+            # Compose sequence orientation with chain orientation before matching the reported
+            # target strand.
             if req["source_strand"] == "-":
                 strand = "+" if strand == "-" else "-"
             if req["target_chrom"] != header["target_chrom"] or req["target_strand"] != strand:
@@ -165,6 +178,8 @@ def audit_mappings(requests: list[dict], chain: Path) -> pd.DataFrame:
             raise ValueError(
                 f"No chain reproduces published mapping: {req['element_id']} {req['track']}"
             )
+        # Do not pick one of several matching chains and present its base coverage as uniquely
+        # resolved.
         unique = len(hits) == 1
         row = req | dict(
             chain_matches=len(hits),

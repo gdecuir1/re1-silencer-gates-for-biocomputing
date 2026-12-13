@@ -29,11 +29,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
+# Keep the full factorial design so a failed usability screen cannot hide a cell line.
 CONTEXTS = tuple((cell, enh) for cell in config.CELL_TYPES for enh in ENHANCERS)
+# These labels describe the four lines; they do not identify an independent cancer effect.
 CANCER = {"GM12878": "non-cancer", "HepG2": "cancer", "K562": "cancer", "SK-N-SH": "cancer"}
 # A pragmatic descriptive floor, not a power calculation or proof of stability.
 MIN_TEST_N = 30
 KEY = ["element_id", "cell_type", "enhancer"]
+# Per-base phyloP resolves a 21-base motif; phastCons describes broader conserved blocks.
 FEATURE_COLUMNS = ["element_id", "phyloP_motif_mean", "phyloP_motif_coverage_status"]
 COLORS = {"GM12878": "#D55E00", "HepG2": "#0072B2", "K562": "#56B4E9", "SK-N-SH": "#00496C"}
 CONFOUND = (
@@ -53,6 +56,8 @@ def prepare_cases(gate, features):
         raise ValueError("Duplicate gate observation or conservation element")
     if set(gate[["cell_type", "enhancer"]].itertuples(index=False, name=None)) != set(CONTEXTS):
         raise ValueError("Expected exactly the 20 cell/enhancer contexts")
+    # The fixed 20.86 m-value restricts motif strength, not context usability.
+    # Only sequence-matched scrambled references enter these models.
     source = gate[
         gate.population.eq("motif")
         & gate.reference_type.eq("scrambled")
@@ -60,6 +65,7 @@ def prepare_cases(gate, features):
     ].copy()
     if source[["element_id", "fimo_score"]].drop_duplicates().element_id.duplicated().any():
         raise ValueError("FIMO varies across contexts for an element")
+    # A left join preserves missing conservation as an exclusion we can count.
     audit = source.merge(features[FEATURE_COLUMNS], on="element_id", how="left", validate="m:1")
     if len(audit) != len(source):
         raise ValueError("Conservation join changed the row count")
@@ -74,6 +80,7 @@ def prepare_cases(gate, features):
     audit["missing_conservation"] = audit.phyloP_motif_mean.isna()
     audit["incomplete_motif"] = ~audit.phyloP_motif_coverage_status.eq("complete")
     flags = ["missing_pair", "missing_outcome", "missing_conservation", "incomplete_motif"]
+    # A partially observed motif is not comparable to the full 21-base feature.
     audit["complete_case"] = ~audit[flags].any(axis=1)
     audit["outcome"] = "dynamic_range"
     audit = (
@@ -89,10 +96,12 @@ def read_inputs():
     manifest = json.loads(MANIFEST_PATH.read_text())
     if not manifest["sanity_gate_passed"] or manifest["m_value"] != config.M_VALUE:
         raise ValueError("Conservation gate or m-value differs from validated inputs")
+    # Reuse the validated snapshot rather than silently mixing a newer score or activity table.
     hashes = manifest["inputs"] | manifest["outputs"]
     for path in (RAW_PATH, FEATURE_PATH):
         if digest(path) != hashes[str(path.relative_to(config.ROOT))]:
             raise ValueError(f"Changed conservation/gate snapshot: {path}")
+    # Screen labels must describe the same gate measurements used by the model.
     gate_manifest = json.loads(GATE_MANIFEST_PATH.read_text())
     for path in (RAW_PATH, REGION_PATH):
         if digest(path) != gate_manifest["outputs"][str(path.relative_to(config.ROOT))]:
@@ -113,16 +122,19 @@ def evaluate_contexts(cases, audit, regions, assignments):
         range(config.N_FOLDS)
     ):
         raise ValueError("Invalid shared fold assignments")
+    # Check both chromosome blocks and sequence clusters: either can link train and test loci.
     for column in ("chrom", "cluster_id", "component_id"):
         if assignments.groupby(column).fold.nunique().gt(1).any():
             raise ValueError(f"Leakage: {column} crosses folds")
     if not set(cases.element_id) <= set(assignments.element_id):
         raise ValueError("Missing fold assignment")
     rows, score_frames, prediction_frames, coefficient_frames = [], [], [], []
+    # Enhancers change both baseline expression and repression; averaging them changes the target.
     for cell, enh in CONTEXTS:
         subset = cases[cases.cell_type.eq(cell) & cases.enhancer.eq(enh)]
         source = audit[audit.cell_type.eq(cell) & audit.enhancer.eq(enh)]
         region = regions[regions.cell_type.eq(cell) & regions.enhancer.eq(enh)].iloc[0]
+        # The 1.0/1.0 log2 cutoffs are screening choices, not fitted biological thresholds.
         screen = bool(
             region.median_on >= MIN_ON and region.median_dynamic_range >= MIN_DYNAMIC_RANGE
         )
@@ -169,6 +181,7 @@ def evaluate_contexts(cases, audit, regions, assignments):
             gain_sd=np.nan,
             folds_improved=0,
         )
+        # Suppress the whole comparison instead of reporting only the folds that were estimable.
         if len(count) != config.N_FOLDS or count.min() < MIN_TEST_N:
             row.update(
                 status="suppressed_small_fold",
@@ -185,6 +198,8 @@ def evaluate_contexts(cases, audit, regions, assignments):
                     raise
                 row.update(status="unmeasurable", reason=str(error))
             else:
+                # Equal fold weighting matches the original comparison; fold spread is not a
+                # confidence interval.
                 summary = heldout_validation.summarize(scores).iloc[0]
                 row.update(
                     baseline_spearman=summary.baseline_spearman_mean,
@@ -217,6 +232,7 @@ def interpretation(table):
     """Describe measured consistency; never infer a floor from small raw magnitude."""
     gm = table[table.cell_type.eq("GM12878")]
     measured = gm[gm.status.eq("measured")]
+    # The every-fold rule is descriptive consistency, not a significance or equivalence test.
     consistent = measured[measured.folds_improved.eq(config.N_FOLDS)]
     if measured.empty:
         verdict = "GM12878: (c) unmeasurable under the stated fold/estimability checks."
@@ -235,6 +251,7 @@ def interpretation(table):
             "measured contexts, but none improves in every fold. The evidence is mixed, "
             "not proof of biological absence and not (c) an unmeasurable comparison."
         )
+    # Context points share elements and experimental factors, so this association stays descriptive.
     valid = table[table.status.eq("measured")]
     rho = (
         float(spearmanr(valid.median_dynamic_range, valid.gain).statistic)
@@ -265,6 +282,7 @@ def draw(table, directory):
     def save(fig, name):
         for ext in ("png", "pdf", "svg"):
             path = directory / f"{name}.{ext}"
+            # Omit timestamps so an unchanged analysis can reproduce identical vector exports.
             metadata = (
                 {"CreationDate": None, "ModDate": None}
                 if ext == "pdf"
@@ -275,6 +293,7 @@ def draw(table, directory):
         plt.close(fig)
 
     with plt.rc_context(style):
+        # Sort only the display; no context is selected or excluded based on its observed gain.
         ordered = table.sort_values(
             ["gain", "cell_type", "enhancer"], ascending=[False, True, True]
         )
@@ -351,6 +370,7 @@ def draw(table, directory):
                 facecolor=color if row.screen_pass else "white",
                 zorder=3,
             )
+            # Offset labels for readability without moving the measured points.
             if row.cell_type == "GM12878":
                 ax.annotate(
                     f"GM12878/{row.enhancer}",
@@ -408,6 +428,7 @@ def draw(table, directory):
 def render(table, assignments, fold_counts, historical):
     """Explicit scope, observed GM12878 result and no causal cancer interpretation."""
     verdict, range_text, _ = interpretation(table)
+    # Report clustering separately from prediction quality so the split can be audited.
     sizes = assignments.groupby("cluster_id").size()
     cols = [
         "cell_type",
@@ -501,6 +522,8 @@ def main():
     config.RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="gain-context-", dir=config.RESULTS_DIR) as tmp:
         staging = Path(tmp)
+        # Recluster the expanded element union with the existing 0.95 identity/coverage settings.
+        # Membership is representative-based, not a guarantee of capturing every related sequence.
         assignments = folds.build_folds(
             elements, output=staging / "assignments.csv", executable=executable
         )
@@ -516,6 +539,7 @@ def main():
             )
             .reset_index()
         )
+        # Adding an element can change balanced fold allocation; preserve and compare the old split.
         old_path = config.FOLDS_DIR / "heldout_assignments.csv"
         historical = "Original assignments unavailable for comparison."
         if old_path.is_file():
@@ -538,6 +562,8 @@ def main():
             config.FOLDS_DIR / "gain_by_context_assignments.csv": assignments,
             config.FOLDS_DIR / "gain_by_context_counts.csv": fold_counts,
         }
+        # Stage reports and figures together so a plotting failure leaves prior published results
+        # intact.
         destinations = {}
         for destination, frame in outputs.items():
             path = staging / destination.name

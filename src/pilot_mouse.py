@@ -20,6 +20,7 @@ from src import config, pilot
 from src.downloads import local_md5
 from src.lift import lift_intervals, parse_bed
 
+# These thresholds vary chain-mapped coverage, not human-mouse nucleotide identity.
 SWEEP = (0.95, 0.5, 0.2, 0.1)
 OUTPUT = config.PROCESSED_DIR / "pilot_mouse"
 REPORT = config.TABLES_DIR / "pilot_mouse_lift.md"
@@ -28,6 +29,7 @@ CHAIN_URL = "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/liftOver/hg38ToMm39
 
 def summarize(result: dict, input_count: int) -> dict:
     """Count all mapped records, including abnormal widths, with no silent filtering."""
+    # Target widths use half-open BED coordinates and may differ from the 200 bp source.
     widths = [record["end"] - record["start"] for record in result["mapped"].values()]
     count = len(widths)
     failed = len(result["unmapped"])
@@ -38,6 +40,7 @@ def summarize(result: dict, input_count: int) -> dict:
         input_count=input_count,
         lift_rate=count / input_count,
         median_width=median(widths) if widths else None,
+        # The 40 bp band is 20% of 200 bp; it is a geometry diagnostic, not a filtering rule.
         width_deviation_gt20pct=sum(abs(width - 200) > 40 for width in widths),
         width_within20pct=sum(160 <= width <= 240 for width in widths),
         unmapped=failed,
@@ -54,6 +57,7 @@ def validate_target(result: dict, sizes: dict[str, int]) -> None:
 def write_audit(source: dict, result: dict, path: Path) -> None:
     """Keep one record per input ID, including unchanged failed coordinates/reasons."""
     rows = []
+    # Retain original coordinates and failure reasons for every unmapped element.
     for name, original in sorted(source.items()):
         mapped = result["mapped"].get(name)
         width = mapped["end"] - mapped["start"] if mapped else None
@@ -68,6 +72,8 @@ def write_audit(source: dict, result: dict, path: Path) -> None:
                 hg38_end=original["end"],
                 hg38_strand=original["strand"],
                 status="lifted" if mapped else "failed-to-lift",
+                # Missing target coordinates stay empty instead of becoming a false position at
+                # zero.
                 target_chrom=mapped["chrom"] if mapped else "",
                 target_start=mapped["start"] if mapped else "",
                 target_end=mapped["end"] if mapped else "",
@@ -209,6 +215,7 @@ def main() -> None:
         if any(row["status"] != "PASS" for row in genomes):
             raise ValueError("Mouse dependencies failed; no lift was run")
         OUTPUT.mkdir(parents=True, exist_ok=True)
+        # Rebuild the expected source selection so stale pilot coordinates cannot enter the sweep.
         expected = pilot.choose_pilot(pd.read_csv(config.HG38_ELEMENTS, keep_default_na=False))
         expected_path = OUTPUT / "expected_pilot.hg38.bed"
         pilot.write_bed(expected, expected_path)
@@ -219,6 +226,7 @@ def main() -> None:
         source = parse_bed(pilot.BED)
         sizes = pilot.parse_sizes((pilot.METADATA / "mm39.chrom.sizes").read_text())
         runs = {}
+        # Hold the source, chain, and mapping mode fixed to isolate the minMatch tradeoff.
         for value in SWEEP:
             directory = OUTPUT / f"minmatch_{value:g}"
             result = lift_intervals(
@@ -230,6 +238,8 @@ def main() -> None:
             runs[value] = result
         pd.DataFrame(observations).to_csv(OUTPUT / "sweep.csv", index=False)
         if not args.sweep_only:
+            # The final policy comes from config and its recorded rationale, not an automatic
+            # optimization.
             choice = config.MINMATCH_CROSS_SPECIES
             if choice not in SWEEP or not config.MINMATCH_CROSS_SPECIES_RATIONALE:
                 raise ValueError(
@@ -239,6 +249,7 @@ def main() -> None:
                 pilot.BED, "hg38", "mm39", config.CHAIN_PATHS["mm39"], final_dir, min_match=choice
             )
             validate_target(final, sizes)
+            # The final replay must reproduce both successes and failures at the chosen threshold.
             assert final["mapped"] == runs[choice]["mapped"]
             assert final["unmapped"] == runs[choice]["unmapped"]
             write_audit(source, final, final_dir / "element_audit.csv")

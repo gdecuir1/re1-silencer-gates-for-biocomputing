@@ -43,6 +43,7 @@ MISMATCH_TYPES = (
 )
 # Operational reporting/stop rules, NOT biological thresholds or liftOver flags.
 # Fix them before examining outcomes. Never tune them to recover more elements.
+# This 95% success guard is distinct from liftOver minMatch: neither measures base identity.
 MIN_SUCCESS_RATE = 0.95
 LARGE_BIAS_PP = 5.0
 
@@ -61,6 +62,8 @@ def published_elements() -> pd.DataFrame:
     aliases = {}
     for row in oligos.loc[oligos.library.eq("WG_REST")].itertuples(index=False):
         name = row.oligo_name
+        # Only publisher-specified aliases are expanded; similar coordinates do not establish
+        # identity.
         tokens = name[1:-1].split(";") if name.startswith("(") and name.endswith(")") else [name]
         for token in tokens:
             aliases.setdefault(token, []).append((row.sequence, name))
@@ -113,6 +116,7 @@ def validate_input(frame: pd.DataFrame) -> pd.DataFrame:
         if not (np.isfinite(numeric).all() and numeric.eq(np.floor(numeric)).all()):
             raise ValueError(f"{col} contains non-integer coordinates; refusing to round")
         frame[col] = numeric.astype("int64")
+    # BED ends are exclusive: a 200-base element has width 200 without adding one.
     widths = frame.end - frame.start
     invalid = widths.ne(config.ELEMENT_LENGTH) | frame.start.lt(0)
     if invalid.any():
@@ -121,6 +125,7 @@ def validate_input(frame: pd.DataFrame) -> pd.DataFrame:
             "Expected nonnegative 200 bp intervals; invalid records:\n"
             + observed.to_csv(index=False)
         )
+    # Record whether orientation was supplied so a default plus strand is not mistaken for evidence.
     frame["strand_supplied"] = "strand" in frame.columns
     if "strand" not in frame:
         frame["strand"] = "+"
@@ -155,6 +160,7 @@ def prepare_cores(frame: pd.DataFrame, adapter5: str = "", adapter3: str = "") -
     adapter5, adapter3 = adapter5.upper(), adapter3.upper()
     if any(base not in "ACGT" for base in adapter5 + adapter3):
         raise ValueError("Adapters must contain only ACGT")
+    # Adapter inference uses the library itself, not whichever trimming makes hg38 agree.
     inferred = {}
     if not (adapter5 or adapter3):
         for length, group in frame.groupby(frame.sequence.str.len()):
@@ -165,12 +171,16 @@ def prepare_cores(frame: pd.DataFrame, adapter5: str = "", adapter3: str = "") -
             extra = length - 200
             for left in range(extra + 1):
                 right = extra - left
+                # Eight shared bases is the explicit adapter heuristic; short accidental matches are
+                # not enough.
                 if (0 < left < 8) or (0 < right < 8):
                     continue
                 prefixes = {seq[:left] for seq in seqs}
                 suffixes = {seq[-right:] if right else "" for seq in seqs}
                 if len(prefixes) == len(suffixes) == 1:
                     candidates.append((next(iter(prefixes)), next(iter(suffixes))))
+            # Ambiguous adapter splits remain unresolved rather than choosing the most convenient
+            # one.
             if len(candidates) == 1:
                 inferred[length] = candidates[0]
     cores, prefixes, suffixes, statuses = [], [], [], []
@@ -234,6 +244,8 @@ def parse_bed(path: Path, *, unmapped: bool = False) -> dict[str, dict]:
         chrom, start, end, name, score, strand = fields
         if name in records:
             raise ValueError(f"Multiple output records for {name} in {path}")
+        # Retain the tool failure reason so missing alignment is distinguishable from sequence
+        # mismatch.
         if unmapped and not reason:
             raise ValueError(f"Unmapped record lacks a liftOver failure reason: {name}")
         records[name] = dict(
@@ -290,10 +302,13 @@ def lift_intervals(
     output_dir.mkdir(parents=True, exist_ok=True)
     mapped_path = output_dir / f"lifted.{target_build}.bed"
     unmapped_path = output_dir / f"unmapped.{source_build}.bed"
+    # minMatch is the fraction of source interval bases that must map through the chain,
+    # not nucleotide identity. Omitting it preserves the installed default, normally 0.95.
     options = [] if min_match is None else [f"-minMatch={min_match:g}"]
     command = [tool, *options, str(source_bed), str(chain), str(mapped_path), str(unmapped_path)]
     run_tool(command, output_dir / "liftOver.log")
     mapped, unmapped = parse_bed(mapped_path), parse_bed(unmapped_path, unmapped=True)
+    # Every input must survive in exactly one output, including failed mappings.
     if set(mapped) & set(unmapped) or set(mapped) | set(unmapped) != set(original):
         raise AssertionError("Mapped and unmapped IDs must partition the input exactly")
     for name, record in unmapped.items():
@@ -331,8 +346,12 @@ def verify_sequence(core: str, reference: str) -> dict:
         differing_positions_1based="",
         extracted_length=len(reference),
     )
+    # Exact sequence admission requires the original 200-base element, not a resized lifted
+    # interval.
     if len(core) != 200 or len(reference) != 200:
         return result | {"mismatch_type": "length_differs"}
+    # Library oligo orientation can differ from mapping orientation; check both before admitting
+    # hg38.
     reverse = str(Seq(reference).reverse_complement())
     distances = [
         sum(a != b for a, b in zip(core, seq, strict=True)) for seq in (reference, reverse)
@@ -348,12 +367,14 @@ def verify_sequence(core: str, reference: str) -> dict:
             if a != b
         ),
     )
+    # Matching N characters do not establish matching DNA.
     if any(base not in "ACGT" for base in core + reference):
         result["mismatch_type"] = "ambiguous_bases"
     elif distance == 0:
         result["verified"] = True
     elif distance == 1:
         result["mismatch_type"] = "one_base_difference"
+    # Fifty of 200 differences marks the reporting category at 25%; it is not a homology cutoff.
     elif distance < 50:
         result["mismatch_type"] = "multiple_base_differences"
     else:
@@ -389,12 +410,16 @@ def repeat_overlap(elements: pd.DataFrame, path: Path) -> tuple[np.ndarray, int]
             ends = intervals[7].to_numpy(dtype=np.int64)
             if np.any(starts < 0) or np.any(ends <= starts):
                 raise ValueError(f"Invalid RepeatMasker interval on {chrom}")
+            # Cumulative ends retain nested repeat spans that a nearest-start lookup alone could
+            # miss.
             ends = np.maximum.accumulate(ends)
             indices = groups[chrom]
             query = elements.loc[indices]
+            # Strict half-open overlap excludes intervals that only touch at an endpoint.
             positions = np.searchsorted(starts, query.end.to_numpy(), side="left") - 1
             hit = (positions >= 0) & (ends[np.maximum(positions, 0)] > query.start.to_numpy())
             overlap[indices] |= hit
+    # An empty annotation track would falsely label every site outside repeats.
     if total == 0:
         raise ValueError("RepeatMasker track is empty; outside-repeat labels would be invalid")
     return overlap, total
@@ -426,6 +451,7 @@ def bias_rows(audit: pd.DataFrame) -> tuple[list[str], str]:
         inside, outside = rates[True], rates[False]
         difference = 100 * (inside - outside)
         ratio = f"{inside / outside:.3f}" if outside else "undefined (outside failure rate is zero)"
+        # Five percentage points is a declared descriptive flag, not a statistical bias test.
         magnitude = "LARGE" if abs(difference) >= LARGE_BIAS_PP else "not large"
         conclusion = (
             f"Inside minus outside failure rate: {difference:+.4f} percentage points; "
@@ -660,6 +686,7 @@ def convert(
                 row.strand,
             ):
                 raise AssertionError(f"Unmapped interval changed: {row.element_id}")
+    # A low mapping rate stops the run; it does not justify relaxing minMatch after inspection.
     rate = len(mapped) / len(elements)
     print(
         f"liftOver: input={len(elements)}, mapped={len(mapped)}, unmapped={len(failed)}, "
@@ -682,11 +709,13 @@ def convert(
         if record.id in extracted:
             raise ValueError(f"Duplicate FASTA name: {record.id}")
         extracted[record.id] = str(record.seq).upper()
+    # FASTA extraction must cover the exact mapped IDs before any sequence match is trusted.
     if set(extracted) != set(mapped):
         raise AssertionError("Extracted FASTA IDs do not exactly equal mapped BED IDs")
     rows = []
     for row in elements.to_dict("records"):
         element_id = row["element_id"]
+        # Keep original hg19 coordinates beside hg38 results so assembly provenance is explicit.
         original = {f"hg19_{col}": row.pop(col) for col in ("chrom", "start", "end", "strand")}
         result = (
             row
@@ -723,6 +752,8 @@ def convert(
             if row["adapter_status"] == "unresolved_long_oligo":
                 check.update(verified=False, mismatch_type="adapter_unresolved")
             orientation = location["strand"]
+            # Compose the chain orientation with the oligo/reference match to orient downstream
+            # motif windows.
             if check["best_orientation"] == "-":
                 orientation = "+" if orientation == "-" else "-"
             result.update(location)
@@ -741,6 +772,7 @@ def convert(
     assert sum(int(audit.bucket.eq(bucket).sum()) for bucket in BUCKETS) == len(elements)
     print("Intersecting all source elements with hg19 RepeatMasker...", flush=True)
     audit["in_repeat"], repeat_count = repeat_overlap(elements, repeats)
+    # Only exact sequence matches are consumable; successful interval mapping alone is insufficient.
     verified = audit.loc[audit.bucket.eq("lifted+verified")].copy()
     assert verified.verified.all() and verified.sequence.str.len().eq(200).all()
     assert (verified.end - verified.start).eq(200).all()
@@ -769,6 +801,8 @@ def convert(
         "in_repeat",
     ]
     text = render_report(audit, repeat_count, fingerprints, commands)
+    # Publish the verified catalog after all checks, while keeping rejected rows in the separate
+    # audit.
     temporary = verified_path.with_suffix(".csv.tmp")
     verified[columns].to_csv(temporary, index=False)
     os.replace(temporary, verified_path)

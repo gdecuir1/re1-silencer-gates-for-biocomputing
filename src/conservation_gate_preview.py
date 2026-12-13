@@ -21,6 +21,7 @@ def correlate(cases, outcome, partial):
         if outcome == "dynamic_range"
         else False
     )
+    # Exclusion reasons can overlap; complete_case uses their union rather than summing counts.
     flags = [
         "missing_conservation",
         "incomplete_motif",
@@ -32,6 +33,7 @@ def correlate(cases, outcome, partial):
     for column in ("phyloP_motif_mean", outcome, "fimo_score"):
         if not np.isfinite(cases[column].dropna()).all():
             raise ValueError(f"Nonfinite {column} in gate preview")
+    # Raw and FIMO-adjusted correlations use the same rows, including full motif coverage.
     valid = cases[cases.complete_case]
     x, y, z = (valid[c] for c in ("phyloP_motif_mean", outcome, "fimo_score"))
 
@@ -42,6 +44,7 @@ def correlate(cases, outcome, partial):
             else np.nan
         )
 
+    # These are in-sample associations; predictive gain requires the separate held-out comparison.
     raw, adjusted, fimo = rho(x, y), partial(x, y, z), rho(z, y)
     result = dict(
         n_source=len(cases),
@@ -51,6 +54,7 @@ def correlate(cases, outcome, partial):
         spearman_phyloP_outcome=raw,
         partial_spearman_given_fimo=adjusted,
         spearman_fimo_outcome_same_cases=fimo,
+        # Squared partial correlation describes residual rank variance, not raw activity variance.
         fraction_residual_rank_variance=adjusted**2,
         incremental_rank_r_squared=(1 - fimo**2) * adjusted**2,
     )
@@ -68,6 +72,7 @@ def analyze(features, frame, candidates, partial):
         or not candidates.fimo_score.ge(config.M_VALUE).all()
     ):
         raise ValueError("Unexpected cross-context candidate eligibility")
+    # Shared NegCtrl ON states do not answer the same question as element-matched scrambled pairs.
     scr = frame[frame.reference_type.eq("scrambled") & frame.population.eq("motif")].copy()
     if not set(candidates.element_id) <= set(scr.element_id):
         raise ValueError("Robustness candidates must have scrambled references")
@@ -82,7 +87,10 @@ def analyze(features, frame, candidates, partial):
     cols = ["element_id", "phyloP_motif_mean", "phyloP_motif_coverage_status"]
     scr = scr.merge(features[cols], on="element_id", how="left", validate="m:1")
     rows, audits = [], []
+    # Keep the fixed 20.86 cohort distinct from all canonical matches; their biological scope
+    # differs.
     for cohort in ("above_m_value", "all_canonical_scores"):
+        # Enhancer-specific ON and OFF levels cannot be averaged without changing the target.
         for cell, enhancer in CONTEXTS:
             group = scr[scr.cell_type.eq(cell) & scr.enhancer.eq(enhancer)]
             if cohort == "above_m_value":
@@ -103,6 +111,7 @@ def analyze(features, frame, candidates, partial):
             labels = dict(outcome="dynamic_range", cohort=cohort, cell_type=cell, enhancer=enhancer)
             rows.append(dict(**labels, **result))
             audits.append(cases.assign(**labels))
+    # The saved minimum percentile is a frozen outcome; do not rerank after conservation exclusions.
     robust = candidates.merge(features[cols], on="element_id", how="left", validate="1:1")
     keep = [
         "element_id",
@@ -113,6 +122,7 @@ def analyze(features, frame, candidates, partial):
         "phyloP_motif_coverage_status",
     ]
     result, cases = correlate(robust[keep], "minimum_rank_percentile", partial)
+    # Robustness contributes one observation per element, not repeated copies for each context.
     labels = dict(
         outcome="minimum_rank_percentile",
         cohort="above_m_value_coverage_4_of_5",
@@ -141,6 +151,7 @@ def render(table, summary):
         "partial_spearman_given_fimo",
     ]
     adjusted = robust.partial_spearman_given_fimo
+    # The 0.10 band is an explicit descriptive label, not a significance threshold.
     description = (
         "unavailable"
         if not np.isfinite(adjusted)

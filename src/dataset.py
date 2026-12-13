@@ -29,6 +29,8 @@ MANIFEST = config.PROCESSED_DIR / "analysis_dataset_manifest.json"
 REPORT = config.TABLES_DIR / "analysis_dataset.md"
 POPULATIONS = ("motif", "noMotif", "NegCtrl")
 CELLS = {"GM12878": "GM12878", "HepG2": "HepG2", "K562": "K562", "SKNSH": "SK-N-SH"}
+# Enhancer is part of an observation: averaging across enhancers erases context-dependent
+# repression.
 KEY = ["element_id", "cell_type", "enhancer"]
 
 
@@ -60,6 +62,7 @@ def read_source(*, populations=POPULATIONS, include_uncertainty=False):
                 usecols=["ID", "project", "log2FoldChange", "padj"]
                 + (["lfcSE"] if include_uncertainty else []),
             )
+            # An outer one-to-one join exposes missing source IDs instead of silently dropping them.
             merged = geo.merge(
                 author,
                 left_on="id",
@@ -69,6 +72,8 @@ def read_source(*, populations=POPULATIONS, include_uncertainty=False):
                 suffixes=("", "_author"),
                 indicator=True,
             )
+            # Matching missingness is part of source agreement, not a reason to replace values with
+            # zero.
             same = merged.log2FoldChange.eq(merged.log2FoldChange_author) | (
                 merged.log2FoldChange.isna() & merged.log2FoldChange_author.isna()
             )
@@ -76,12 +81,15 @@ def read_source(*, populations=POPULATIONS, include_uncertainty=False):
                 raise ValueError(f"GEO and author activity/ID mismatch in {cell}")
             if not merged.project.eq(merged.project_author).all():
                 raise ValueError(f"Population disagreement in {cell}")
+            # Only the gate analysis requests SEs; they must agree with GEO just as activities do.
             if include_uncertainty:
                 equal_se = merged.lfcSE.eq(merged.lfcSE_author) | (
                     merged.lfcSE.isna() & merged.lfcSE_author.isna()
                 )
                 if not equal_se.all():
                     raise ValueError(f"GEO and author uncertainty mismatch in {cell}")
+            # Check construct names against explicit metadata rather than inferring a new pairing
+            # from names.
             if not merged.id.eq(merged.enhancer + "^" + merged.silencer).all():
                 raise ValueError("Construct ID disagrees with explicit source metadata")
             selected = merged.loc[
@@ -123,6 +131,7 @@ def matched_repression(source):
         raise ValueError("Nonfinite activity")
     if not source.padj.dropna().between(0, 1).all():
         raise ValueError("Invalid supplied adjusted p-value")
+    # The baseline belongs to the same cell and enhancer; zero is not the active-enhancer baseline.
     controls = source[source.population.eq("NegCtrl")]
     baseline = (
         controls.groupby(["cell_type", "enhancer"])
@@ -140,6 +149,7 @@ def matched_repression(source):
     )
     baseline["negctrl_iqr"] = baseline.negctrl_q75 - baseline.negctrl_q25
     result = source.merge(baseline, on=["cell_type", "enhancer"], how="left", validate="m:1")
+    # Baseline minus activity makes stronger repression positive, even for a positive raw activity.
     result["repression"] = result.negctrl_baseline - result.raw_activity
     for field in ["raw_activity", "padj", "negctrl_baseline", "repression"]:
         result[f"missing_{field}"] = result[field].isna()
@@ -153,6 +163,7 @@ def attach_metadata(frame, coordinates, audit, scores):
             raise ValueError(f"Duplicate element IDs in {name}")
     if not coordinates.working_build.eq("hg38").all():
         raise ValueError("Coordinates must be verified hg38")
+    # hg38 BED intervals are zero-based and half-open, so a full element has end - start = 200.
     if not (coordinates.end - coordinates.start).eq(config.ELEMENT_LENGTH).all():
         raise ValueError("Verified intervals must be 200 bp")
     canonical_ids = set(frame.loc[frame.population.eq("motif"), "element_id"])
@@ -161,6 +172,7 @@ def attach_metadata(frame, coordinates, audit, scores):
     coords = coordinates[["element_id", "chrom", "start", "end", "strand"]].rename(
         columns={c: f"hg38_{c}" for c in ("chrom", "start", "end", "strand")}
     )
+    # Missing genomic coordinates must not remove an otherwise measured MPRA observation.
     result = frame.merge(coords, on="element_id", how="left", validate="m:1")
     result = result.merge(
         audit[["element_id", "bucket"]], on="element_id", how="left", validate="m:1"
@@ -171,6 +183,7 @@ def attach_metadata(frame, coordinates, audit, scores):
         raise ValueError("Native element is missing from the exhaustive lift audit")
     if not result.bucket.eq("lifted+verified").eq(~result.missing_hg38_coordinates).all():
         raise ValueError("Coordinate availability disagrees with sequence verification")
+    # Only sequence-verified genomic intervals can be assigned a conservation window.
     result["eligible_for_conservation"] = ~result.missing_hg38_coordinates
     for c in ("hg38_start", "hg38_end"):
         result[c] = result[c].astype("Int64")
@@ -180,10 +193,12 @@ def attach_metadata(frame, coordinates, audit, scores):
         how="left",
         validate="m:1",
     )
+    # The canonical score is the inclusive 90..110 core, not a best hit elsewhere in the 200 bases.
     result["score_status"] = np.where(
         result.population.eq("motif"), "canonical_21bp_core", "not_applicable_no_canonical_site"
     )
     result["missing_fimo_score"] = result.fimo_score.isna()
+    # 20.86 is fixed by the validated scoring convention; an undefined site is not a weak site.
     result["above_m_value"] = result.fimo_score.ge(config.M_VALUE).astype("boolean")
     result.loc[result.missing_fimo_score, "above_m_value"] = pd.NA
     return result
@@ -195,6 +210,7 @@ def assert_source_rows(source, result):
         raise AssertionError(f"Source rows {len(source)} != dataset rows {len(result)}")
     if result.duplicated(KEY).any():
         raise AssertionError("Duplicate output observations")
+    # Equal lengths alone cannot detect a dropped row replaced by a duplicated or invented key.
     left = source[KEY].sort_values(KEY).reset_index(drop=True)
     right = result[KEY].sort_values(KEY).reset_index(drop=True)
     if not left.equals(right):
@@ -208,6 +224,7 @@ def characterize(frame):
     for (cell, enhancer), group in frame.groupby(["cell_type", "enhancer"], sort=True):
         motif = group[group.population.eq("motif")]
         contrast = group[group.population.eq("noMotif")]
+        # Correlations use measured pairs; missing activity must not imply no repression.
         paired = motif.dropna(subset=["fimo_score", "repression"])
         usable = (
             len(paired) >= 3 and paired.fimo_score.nunique() > 1 and paired.repression.nunique() > 1
@@ -238,6 +255,7 @@ def characterize(frame):
     )
     result.insert(0, "rank", range(1, len(result) + 1))
     result["recommendation"] = "do_not_prioritize"
+    # This descriptive context recommendation does not impose the later ON/range usability screen.
     positive = result.spearman_rho.gt(0) & result.pearson_r.gt(0)
     result.loc[positive, "recommendation"] = "secondary_positive_context"
     # Predeclared descriptive selection: strongest concordant context per cell.
@@ -470,6 +488,8 @@ def render(frame, contexts, inventory, gate):
 
 
 def main():
+    # The override authorizes continuous analysis only; score and activity-sign checks must still
+    # pass.
     gate_path = VALIDATION / "gate.json"
     gate = json.loads(gate_path.read_text())
     if not (
@@ -481,6 +501,7 @@ def main():
         raise ValueError(
             "Continuous dataset requires the explicit user override and passed scoring/sign"
         )
+    # Keep the dataset on the same 20.86 scale as the saved scoring validation.
     if gate.get("threshold") != config.M_VALUE or config.M_VALUE != 20.86:
         raise ValueError("Fixed threshold differs from validated threshold")
     score_path = VALIDATION / "canonical_scores.csv"
@@ -520,6 +541,7 @@ def main():
     inputs += [RAW / f"RESTscreen_derived_{cell}_results.run1.txt.gz" for cell in CELLS]
     hashes = {str(p.relative_to(config.ROOT)): digest(p) for p in inputs}
     report = render(result, contexts, inventory, gate)
+    # Stage the table, report and provenance before publishing a replacement dataset.
     with TemporaryDirectory(prefix="dataset-", dir=config.PROCESSED_DIR) as directory:
         staging = Path(directory)
         result.to_csv(staging / DATASET.name, index=False, float_format="%.17g")

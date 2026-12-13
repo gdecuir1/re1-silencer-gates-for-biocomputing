@@ -28,6 +28,7 @@ CACHE = config.PROCESSED_DIR / "conservation_windows"
 
 def track_identity(url):
     """Read one byte only after verifying a precise partial-content response."""
+    # Require a genuine partial response before trusting range reads of a multi-gigabyte track.
     request = Request(url, headers={"Range": "bytes=0-0", "Accept-Encoding": "identity"})
     with urlopen(request, timeout=30) as response:
         match = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", ""))
@@ -55,6 +56,7 @@ def verified_elements():
     verified = audit[audit.bucket.eq("lifted+verified")].set_index("element_id")
     if set(verified.index) != set(elements.element_id):
         raise ValueError("Verified element membership differs from the sequence audit")
+    # Sequence verification must agree with the exact interval and orientation used for extraction.
     for col in ("project", "chrom", "start", "end", "strand", "sequence"):
         actual = elements.set_index("element_id")[col].sort_index()
         expected = verified[col].sort_index()
@@ -76,9 +78,11 @@ def read_chunk(track, identity, group, cache=CACHE):
         shape=[len(group), config.ELEMENT_LENGTH],
         orientation="genomic_forward",
     )
+    # The shortened hash names the cache; the full specification and array hash still verify reuse.
     token = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:20]
     base = cache / f"{track}.{chrom}.{token}"
     path, receipt = Path(str(base) + ".npy"), Path(str(base) + ".json")
+    # A cache is usable only with its matching provenance receipt, not merely because a file exists.
     if path.exists() and receipt.exists():
         saved = json.loads(receipt.read_text())
         if saved["spec"] != spec or saved["sha256"] != digest(path):
@@ -94,9 +98,11 @@ def read_chunk(track, identity, group, cache=CACHE):
     else:
         if not pyBigWig.remote:
             raise RuntimeError("pyBigWig lacks remote HTTP support")
+        # Initialize unknown bases as NaN so absent track data cannot look neutrally conserved.
         values = np.full((len(group), config.ELEMENT_LENGTH), np.nan, dtype=np.float64)
         rows = list(group.itertuples(index=False))
         completed = 0
+        # Bound transient retries; a network failure must never be relabeled as biological no-data.
         for attempt in range(4):
             try:
                 with pyBigWig.open(identity["url"]) as handle:
@@ -112,6 +118,8 @@ def read_chunk(track, identity, group, cache=CACHE):
                                     f"Interval exceeds track chromosome: {row.element_id}"
                                 )
                             queried = np.asarray(
+                                # These are BED-style zero-based, half-open coordinates; cached
+                                # arrays keep genomic order.
                                 handle.values(chrom, row.start, row.end), dtype=float
                             )
                             if queried.size not in (0, config.ELEMENT_LENGTH):
@@ -119,6 +127,8 @@ def read_chunk(track, identity, group, cache=CACHE):
                             if queried.size:
                                 values[completed] = queried
                             completed += 1
+                            # This interval controls progress messages, not which windows are
+                            # extracted.
                             if completed % 200 == 0:
                                 print(
                                     f"{track} {chrom}: {completed}/{len(group)} windows", flush=True
@@ -134,6 +144,7 @@ def read_chunk(track, identity, group, cache=CACHE):
                 time.sleep(2**attempt)
         if np.isinf(values).any():
             raise ValueError("Infinite conservation score")
+        # phastCons is bounded by probability limits; phyloP may legitimately be negative.
         if track == "phastCons" and ((values < 0) | (values > 1)).any():
             raise ValueError("phastCons outside probability range")
         cache.mkdir(parents=True, exist_ok=True)
@@ -175,6 +186,7 @@ def reuse_transport_cache(elements, cache=CACHE):
             continue
         if not identity.get("etag") or not identity.get("last_modified"):
             continue
+        # HTTP-to-HTTPS cache reuse requires the same remote file identity, not just a similar URL.
         fields = ("etag", "last_modified", "total_bytes")
         if any(spec["identity"].get(k) != identity[k] for k in fields):
             raise ValueError("Same-file transport identities disagree; cannot reuse snapshot")
@@ -187,6 +199,7 @@ def reuse_transport_cache(elements, cache=CACHE):
         key = hashlib.sha256(
             group[["element_id", "chrom", "start", "end", "strand"]].to_csv(index=False).encode()
         ).hexdigest()
+        # The same chromosome cache is unsafe if interval membership or ordering changed.
         if spec["coordinates_sha256"] != key:
             continue
         token = hashlib.sha256(json.dumps(new_spec, sort_keys=True).encode()).hexdigest()[:20]
@@ -195,6 +208,8 @@ def reuse_transport_cache(elements, cache=CACHE):
         if path.exists() and target.exists():
             if digest(path) != old["sha256"]:
                 raise ValueError("Fresh HTTP values disagree with original HTTPS snapshot")
+            # An independently read matching array supports transport reuse without altering its
+            # values.
             compared += len(group)
             continue
         data = old_path.read_bytes()
@@ -240,6 +255,7 @@ def extract(elements, *, workers=4, cache=CACHE):
                 for job in jobs:
                     job.cancel()
                 raise
+            # Place completed jobs by original row index, not by nondeterministic completion order.
             arrays[name][idx] = values
             absent[name][idx] = missing_chrom
             files.extend([path, receipt])
@@ -281,6 +297,7 @@ def load_cached(elements, manifest_path):
     identities = manifest["tracks"]
     if {k: v["url"] for k, v in identities.items()} != config.BIGWIG_URLS:
         raise ValueError("Configured tracks differ from the archived extraction")
+    # Offline replay must use the coordinate catalog that defined the archived windows.
     coordinate_path = str(config.HG38_ELEMENTS.relative_to(config.ROOT))
     if digest(config.HG38_ELEMENTS) != manifest["inputs"][coordinate_path]:
         raise ValueError("Verified coordinate catalog changed since extraction")
@@ -323,11 +340,13 @@ def load_cached(elements, manifest_path):
         values = np.load(path, allow_pickle=False)
         if values.shape != (len(group), config.ELEMENT_LENGTH) or np.isinf(values).any():
             raise ValueError("Invalid cached window shape or values")
+        # Duplicate receipts must not silently overwrite the same element measurements.
         if filled[track][group.index].any():
             raise ValueError("Duplicate cached window observations")
         arrays[track][group.index] = values
         absent[track][group.index] = saved["chromosome_absent"]
         filled[track][group.index] = True
+    # An incomplete cache is an error here; this entry point is not allowed to fall back to HTTP.
     if not all(mask.all() for mask in filled.values()):
         raise ValueError("Incomplete cached extraction; remote reads prohibited")
     return arrays, absent, identities, sorted(files)

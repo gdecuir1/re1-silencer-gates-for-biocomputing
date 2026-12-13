@@ -23,6 +23,7 @@ from src.dataset import digest, markdown
 FOLDER = config.FOLDS_DIR
 TABLES = config.TABLES_DIR
 CASES = TABLES / "conservation_gate_preview_cases.csv"
+# Use motif-scale phyloP, not block-smoothed phastCons, for the added motif feature.
 FEATURES = ("fimo_score", "phyloP_motif_mean")
 GROUP = ["outcome", "cell_type", "enhancer"]
 
@@ -38,6 +39,8 @@ def empirical_rank(training, values):
         raise ValueError("Ranks require finite, nonempty training observations")
     if not np.isfinite(values).all():
         raise ValueError("Ranks do not impute missing values")
+    # Test observations must not shape the rank transform used to predict them.
+    # The two insertion positions give ties their midpoint in the training distribution.
     ordered = np.sort(training)
     return (
         np.searchsorted(ordered, values, "left") + np.searchsorted(ordered, values, "right")
@@ -50,9 +53,11 @@ def fit_predict(train, test, outcome, augmented):
     design = np.column_stack(
         [np.ones(len(train))] + [empirical_rank(train[c], train[c]) for c in columns]
     )
+    # Locate test values in the training distribution instead of reranking the test set.
     heldout = np.column_stack(
         [np.ones(len(test))] + [empirical_rank(train[c], test[c]) for c in columns]
     )
+    # A deficient design cannot identify both effects; do not choose a replacement model here.
     if np.linalg.matrix_rank(design) != design.shape[1]:
         raise ValueError("Rank-deficient training design; no substitute model is selected")
     coefficients = np.linalg.lstsq(
@@ -67,15 +72,18 @@ def evaluate(cases, assignments):
         raise ValueError("Duplicate fold assignment")
     if set(assignments.fold) != set(range(config.N_FOLDS)):
         raise ValueError("Exactly five nonempty folds are required")
+    # A sequence cluster can connect different chromosomes; both restrictions must hold.
     for column in ("chrom", "cluster_id", "component_id"):
         if assignments.groupby(column).fold.nunique().gt(1).any():
             raise ValueError(f"Leakage: {column} crosses folds")
     if cases.duplicated([*GROUP, "element_id"]).any():
         raise ValueError("Duplicate element within endpoint")
+    # One element keeps the same fold across outcomes, while missing contexts remain absent.
     joined = cases.merge(assignments, on="element_id", how="left", validate="m:1")
     if joined.fold.isna().any():
         raise ValueError("Missing fold assignment")
     scores, predictions, coefficients = [], [], []
+    # Each enhancer defines its own repression target and must be fitted separately.
     for label, group in joined.groupby(GROUP, sort=True):
         outcome = label[0]
         tags = dict(zip(GROUP, label, strict=True))
@@ -84,11 +92,14 @@ def evaluate(cases, assignments):
             raise ValueError("Only complete cases may enter model fitting")
         for fold in range(config.N_FOLDS):
             train, test = group[group.fold != fold], group[group.fold == fold]
+            # This is an estimability guard for Spearman, not evidence that three points give
+            # precision.
             if len(test) < 3 or test[outcome].nunique() < 2:
                 raise ValueError("Held-out outcome is too small or constant for Spearman")
             row = dict(**tags, fold=fold, n_train=len(train), n_test=len(test))
             prediction = test[["element_id", "chrom", "cluster_id", "fold"]].copy()
             prediction["observed_outcome"] = test[outcome]
+            # Use the same train/test rows for both models so the delta isolates adding phyloP.
             for augmented, name in ((False, "baseline"), (True, "augmented")):
                 pred, coef = fit_predict(train, test, outcome, augmented)
                 if np.ptp(pred) == 0:
@@ -96,6 +107,7 @@ def evaluate(cases, assignments):
                 row[f"{name}_spearman"] = float(spearmanr(test[outcome], pred).statistic)
                 prediction[f"{name}_predicted_rank"] = pred
                 coefficients.append(dict(**tags, fold=fold, model=name, **coef))
+            # This difference of held-out correlations is not an in-sample partial correlation.
             row["delta"] = row["augmented_spearman"] - row["baseline_spearman"]
             row["improved"] = row["delta"] > 0
             scores.append(row)
@@ -113,6 +125,8 @@ def summarize(scores):
     for label, group in scores.groupby(GROUP, sort=True):
         row = dict(zip(GROUP, label, strict=True))
         row.update(n_folds=len(group), folds_improved=int(group.improved.sum()))
+        # Folds share training observations; their SD describes variation, not independent
+        # uncertainty.
         for metric in ("baseline_spearman", "augmented_spearman", "delta"):
             for stat, value in (
                 ("mean", group[metric].mean()),
@@ -145,12 +159,14 @@ def read_cases():
         config.PROCESSED_DIR / "gate_metrics.csv",
         TABLES / "gate_cross_context_candidates.csv",
     ]
+    # Verify the frozen preview before using its eligibility decisions or saved targets.
     hashes = manifest["inputs"] | manifest["outputs"]
     for path in sources:
         if digest(path) != hashes[str(path.relative_to(config.ROOT))]:
             raise ValueError(f"Changed preview source: {path}")
     audit = pd.read_csv(CASES, low_memory=False)
     selected = audit[audit.cohort.isin(["above_m_value", "above_m_value_coverage_4_of_5"])].copy()
+    # 20.86 is the fixed published m-value; it is not retuned for validation performance.
     if not selected.fimo_score.ge(config.M_VALUE).all():
         raise ValueError("Below-threshold rows in candidate cohort")
     cases = selected[selected.complete_case].copy()
@@ -162,6 +178,7 @@ def read_cases():
         raise ValueError("Unexpected endpoint/context scope")
     dr = cases[cases.outcome.eq("dynamic_range")]
     gate = pd.read_csv(config.PROCESSED_DIR / "gate_metrics.csv", low_memory=False)
+    # Check the saved preview against source pairs so a fallback reference cannot enter unnoticed.
     actual = dr.merge(
         gate,
         on=["element_id", "cell_type", "enhancer"],
@@ -179,6 +196,7 @@ def read_cases():
     robust = cases[cases.outcome.eq("minimum_rank_percentile")]
     if not robust.n_contexts_measured.ge(4).all():
         raise ValueError("Robustness requires at least four measured contexts")
+    # Keep the original robustness percentiles; reranking after exclusions would change the outcome.
     original = pd.read_csv(TABLES / "gate_cross_context_candidates.csv").set_index("element_id")
     for name in ("minimum_rank_percentile", "fimo_score", "n_contexts_measured"):
         if not np.array_equal(robust[name].to_numpy(), original.loc[robust.element_id, name]):
@@ -301,7 +319,9 @@ def main():
     executable = shutil.which("cd-hit-est")
     if executable is None:
         raise RuntimeError("Install the declared cd-hit dependency or put it on PATH")
+    # Use one union of available elements rather than requiring every context to measure every site.
     assignment_path = FOLDER / "heldout_assignments.csv"
+    # The imported builder groups chromosomes linked by 0.95-identity CD-HIT clusters.
     assignments = folds.build_folds(elements, output=assignment_path, executable=executable)
     scores, predictions, coefficients = evaluate(cases, assignments)
     summary = summarize(scores)
@@ -337,6 +357,7 @@ def main():
         frame.to_csv(path, index=False, float_format="%.17g")
     report = TABLES / "heldout_validation.md"
     report.write_text(render(assignments, coverage, fold_counts, clusters, scores, summary))
+    # Record the actual clustering executable as well as Python sources for later reproduction.
     help_result = subprocess.run([executable, "-h"], capture_output=True, text=True)
     version = next(
         x.strip()

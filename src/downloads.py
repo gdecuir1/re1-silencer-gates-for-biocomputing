@@ -49,6 +49,7 @@ def download_small_file(
     destination = Path(destination).resolve()
     if not destination.is_relative_to(config.DATA_DIR.resolve()):
         raise ValueError("Downloads must remain below the repository data directory")
+    # The hard size cap keeps this helper for metadata and small evidence, not full genomes.
     if not url.startswith("https://") or not 0 < max_bytes <= 100_000_000:
         raise ValueError("Require HTTPS and a size limit no greater than 100 MB")
     ledger = config.DATA_DIR / "README.md"
@@ -66,6 +67,7 @@ def download_small_file(
         raise FileNotFoundError(f"Missing {relative}; rerun with --fetch for small evidence files")
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(destination.name + ".part")
+    # Refuse to overwrite an existing partial file whose provenance is unknown.
     if partial.exists():
         raise FileExistsError(f"Inspect an existing partial download before retrying: {partial}")
     try:
@@ -91,6 +93,7 @@ def download_small_file(
         )
         if result.returncode:
             raise RuntimeError(f"Fetch failed for {url}: {result.stderr.strip()}")
+        # Check actual bytes too; HTTP success alone does not establish a usable response.
         size = partial.stat().st_size
         if not 0 < size <= max_bytes:
             raise ValueError(f"Invalid download size: {size} bytes for {url}")

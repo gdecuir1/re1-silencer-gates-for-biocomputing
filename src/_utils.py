@@ -21,6 +21,7 @@ def require_columns(frame: pd.DataFrame, columns: Iterable[str]) -> None:
         frame: Input table.
         columns: Required column labels.
     """
+    # Duplicate headers can turn a single-column selection into an ambiguous table.
     if frame.columns.duplicated().any():
         raise ValueError("Duplicate column labels are not allowed")
     missing = sorted(set(columns) - set(frame.columns))
@@ -74,6 +75,7 @@ def validate_intervals(frame: pd.DataFrame, *, full_elements: bool = True) -> No
     validate_ids(frame["chrom"], unique=False)
     for column in ("start", "end"):
         series = frame[column]
+        # Python treats booleans as integers, but True and False are not genomic coordinates.
         if series.map(lambda value: isinstance(value, (bool, np.bool_))).any():
             raise ValueError(f"{column} must contain integer coordinates")
         numeric = pd.to_numeric(series, errors="coerce")
@@ -83,6 +85,7 @@ def validate_intervals(frame: pd.DataFrame, *, full_elements: bool = True) -> No
             raise ValueError(f"{column} must be numeric, not strings")
     if (frame["start"] < 0).any() or (frame["end"] <= frame["start"]).any():
         raise ValueError("Intervals require 0 <= start < end")
+    # BED is zero-based half-open; only source elements are required to span exactly 200 bp.
     if full_elements and not (frame["end"] - frame["start"]).eq(ELEMENT_LENGTH).all():
         raise ValueError(f"Source intervals must span the full {ELEMENT_LENGTH} bp element")
     if not frame["strand"].isin(["+", "-"]).all():
@@ -96,6 +99,7 @@ def write_bed(frame: pd.DataFrame, path: Path) -> None:
         frame: Validated interval table.
         path: Output BED path.
     """
+    # BED score is a format placeholder here, not a motif score or measured activity.
     bed = frame.assign(score=0).loc[:, BED_COLUMNS].copy()
     bed[["start", "end"]] = bed[["start", "end"]].astype("int64")
     bed.to_csv(path, sep="\t", header=False, index=False)
@@ -112,6 +116,7 @@ def read_fasta(path: Path) -> dict[str, str]:
     """
     records: dict[str, str] = {}
     for record in SeqIO.parse(path, "fasta"):
+        # Reject duplicates before a dictionary could silently overwrite a sequence.
         if record.id in records:
             raise ValueError(f"Duplicate FASTA identifier: {record.id}")
         records[record.id] = str(record.seq)
@@ -148,6 +153,7 @@ def run_command(args: list[str], *, stdout_path: Path | None = None) -> str:
         RuntimeError: Executable is missing or exits unsuccessfully.
     """
     try:
+        # Stream large tool outputs to disk while keeping error messages available on failure.
         with stdout_path.open("w") if stdout_path else nullcontext(subprocess.PIPE) as output:
             result = subprocess.run(
                 args, check=True, stdout=output, stderr=subprocess.PIPE, text=True

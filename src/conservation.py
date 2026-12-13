@@ -27,6 +27,8 @@ def motif_windows(elements: pd.DataFrame) -> pd.DataFrame:
     left, right = config.MOTIF_SPAN
     windows = elements[["element_id", "chrom", "start", "end"]].copy()
     reverse = elements["strand"].eq("-")
+    # Convert inclusive motif offsets to half-open BED; reverse-strand offsets count from element
+    # end.
     windows["start"] = np.where(reverse, elements["end"] - right - 1, elements["start"] + left)
     windows["end"] = np.where(reverse, elements["end"] - left, elements["start"] + right + 1)
     return windows.astype({"start": "int64", "end": "int64"})
@@ -44,6 +46,7 @@ def _check_byte_ranges(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("bigWig URLs must use HTTP or HTTPS")
+    # A one-byte probe prevents an ignored Range header from triggering a genome-wide download.
     request = Request(url, headers={"Range": "bytes=0-0", "Accept-Encoding": "identity"})
     with urlopen(request, timeout=30) as response:
         if response.status != 206 or not re.fullmatch(
@@ -70,6 +73,8 @@ def query_conservation(
         ValueError: Unset URLs, unsupported byte ranges, or invalid coordinates.
         RuntimeError: pyBigWig lacks remote support or cannot open a track.
     """
+    # This helper queries motif windows for both tracks; the production gate uses per-base phyloP
+    # for motifs and treats block-smoothed phastCons as a full-element secondary feature.
     windows = motif_windows(elements)
     tracks = dict(config.BIGWIG_URLS if urls is None else urls)
     if set(tracks) != {"phyloP", "phastCons"}:
@@ -92,12 +97,15 @@ def query_conservation(
             for row in windows.itertuples(index=False):
                 if row.chrom not in chromosomes or row.end > chromosomes[row.chrom]:
                     raise ValueError(f"{track}: invalid chromosome/window for {row.element_id}")
+                # bigWig requests use zero-based, half-open genomic intervals, matching BED.
                 values = np.asarray(handle.values(row.chrom, row.start, row.end), dtype=float)
                 # pyBigWig can return [] for a bigWig with no entries anywhere.
                 if values.size not in (0, row.end - row.start):
                     raise ValueError(f"{track}: incomplete response for {row.element_id}")
                 if np.isinf(values).any():
                     raise ValueError(f"{track}: infinite values for {row.element_id}")
+                # Unknown bases are not neutral zeroes; retain observed counts beside means and keep
+                # negative phyloP.
                 finite = values[np.isfinite(values)]
                 means.append(float(finite.mean()) if finite.size else np.nan)
                 counts.append(int(finite.size))

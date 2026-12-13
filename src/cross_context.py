@@ -23,11 +23,13 @@ CONTEXTS = (
     ("K562", "En19"),
     ("SK-N-SH", "En19"),
 )
+# Four of five contexts allows one missing measurement; that fifth context remains untested.
 MIN_CONTEXTS = 4
 
 
 def reference_rankings(ranked, reference):
     """Recompute ordinal metric ranks within context AND reference type."""
+    # Shared NegCtrl baselines and element-matched scrambled ON states are different references.
     result = ranked[ranked.reference_type.eq(reference)].copy()
     for metric, ascending in (("dynamic_range", False), ("separation", False), ("leakiness", True)):
         ordered = result.dropna(subset=[metric]).sort_values(
@@ -51,6 +53,7 @@ def analyze(frame, contexts=CONTEXTS, min_contexts=MIN_CONTEXTS):
         raise ValueError("Duplicate element/cell/enhancer observations")
     if len(set(contexts)) != len(contexts) or not 1 <= min_contexts <= len(contexts):
         raise ValueError("Invalid context list or minimum coverage")
+    # Use the fixed 20.86 score threshold without letting observed activity choose the cutoff.
     eligible = frame[frame.reference_type.eq("scrambled") & frame.fimo_score.ge(config.M_VALUE)]
     if eligible.groupby("element_id").fimo_score.nunique().gt(1).any():
         raise ValueError("An element has inconsistent motif scores")
@@ -62,6 +65,7 @@ def analyze(frame, contexts=CONTEXTS, min_contexts=MIN_CONTEXTS):
         .reindex(ids)
     )
     raw_cols, pct_cols, off_cols, denominators = [], [], [], []
+    # Rank within each enhancer context because its expression scale and available pairs differ.
     for cell, enhancer in contexts:
         tag = f"{cell}__{enhancer}"
         g = eligible[eligible.cell_type.eq(cell) & eligible.enhancer.eq(enhancer)].copy()
@@ -73,6 +77,7 @@ def analyze(frame, contexts=CONTEXTS, min_contexts=MIN_CONTEXTS):
             raise ValueError("Dynamic range disagrees with the measured pair")
         raw, pct, off = f"dynamic_range__{tag}", f"percentile__{tag}", f"off_activity__{tag}"
         audit[raw] = measured.dynamic_range.reindex(ids)
+        # Ties share their average rank; missing pairs do not enter the context denominator.
         audit[pct] = (100 * measured.dynamic_range.rank(method="average", pct=True)).reindex(ids)
         audit[off] = measured.off_activity.reindex(ids)
         raw_cols.append(raw)
@@ -83,13 +88,16 @@ def analyze(frame, contexts=CONTEXTS, min_contexts=MIN_CONTEXTS):
         )
     audit["n_contexts_measured"] = audit[raw_cols].notna().sum(axis=1)
     audit["median_rank_percentile"] = audit[pct_cols].median(axis=1)
+    # The weakest measured context prevents a high median from hiding a poor observed context.
     audit["minimum_rank_percentile"] = audit[pct_cols].min(axis=1)
     audit["dynamic_range_min"] = audit[raw_cols].min(axis=1)
     audit["dynamic_range_max"] = audit[raw_cols].max(axis=1)
+    # Stable rank need not mean stable raw magnitude; keep both descriptions available.
     audit["dynamic_range_spread"] = audit.dynamic_range_max - audit.dynamic_range_min
     audit["dynamic_range_sd"] = audit[raw_cols].std(axis=1, ddof=1)
     audit["median_off_activity"] = audit[off_cols].median(axis=1)
     audit["max_off_activity"] = audit[off_cols].max(axis=1)
+    # Apply coverage after within-context ranking so coverage filtering does not change percentiles.
     audit["coverage_qualified"] = audit.n_contexts_measured.ge(min_contexts)
     audit["missing_contexts"] = audit.apply(
         lambda row: ", ".join(
@@ -100,6 +108,7 @@ def analyze(frame, contexts=CONTEXTS, min_contexts=MIN_CONTEXTS):
         axis=1,
     )
     audit = audit.reset_index()
+    # The tie-breakers order candidates without combining effect size, leakiness and precision.
     candidates = (
         audit[audit.coverage_qualified]
         .sort_values(
@@ -121,6 +130,7 @@ def analyze(frame, contexts=CONTEXTS, min_contexts=MIN_CONTEXTS):
         audit.groupby("n_contexts_measured").size().reindex(range(len(contexts) + 1), fill_value=0)
     )
     coverage = coverage.rename("elements").rename_axis("n_contexts_measured").reset_index()
+    # Constant rankings cannot define a meaningful correlation; do not turn undefined into zero.
     valid = (
         len(candidates) > 2
         and candidates.minimum_rank_percentile.nunique() > 1
@@ -151,6 +161,7 @@ def analyze(frame, contexts=CONTEXTS, min_contexts=MIN_CONTEXTS):
 
 def report(candidates, coverage, denominators, summary):
     """Report coverage, worst-context ranking, raw effects and OFF levels separately."""
+    # The display limit does not define eligibility or the full candidate ranking.
     top = candidates.head(25)
     lines = [
         "## Cross-context candidate selection: weakest measured percentile",
@@ -272,6 +283,8 @@ def figure(candidates, directory):
     markers = ("o", "s", "^", "D", "v", "P", "X", "<", ">", "h")
     columns = [f"dynamic_range__{cell}__{enh}" for cell, enh in CONTEXTS]
     for i, row in enumerate(top.itertuples(index=False)):
+        # NaN values break plotted lines rather than implying measured behavior in a missing
+        # context.
         values = top.iloc[i][columns].to_numpy(dtype=float)
         ax.plot(
             range(len(CONTEXTS)),
@@ -282,6 +295,7 @@ def figure(candidates, directory):
             markersize=6,
             label=f"{row.cross_context_rank}. {row.element_id}",
         )
+    # One log2 unit is the existing range screen, not a fitted threshold for these candidates.
     ax.axhline(1, color="#777777", linestyle="--", linewidth=1)
     ax.set_xticks(range(len(CONTEXTS)), [f"{a}\n{b}" for a, b in CONTEXTS])
     ax.set_ylabel("Dynamic range: scrambled ON − intact OFF (log2 units)")

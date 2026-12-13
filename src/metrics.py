@@ -10,6 +10,7 @@ import pandas as pd
 
 def _aligned(*series: pd.Series) -> None:
     """Reject silent reindexing, duplicate keys and infinite measurements."""
+    # Pandas aligns by index; mismatched pair keys would otherwise change which states are compared.
     for s in series:
         if not s.index.is_unique or not s.index.equals(series[0].index):
             raise ValueError("Metric inputs must have identical unique indexes")
@@ -20,6 +21,7 @@ def _aligned(*series: pd.Series) -> None:
 def dynamic_range(on_state: pd.Series, off_state: pd.Series) -> pd.Series:
     """ON minus OFF, in log2 activity units; either missing state gives NA."""
     _aligned(on_state, off_state)
+    # Positive log2 ON-minus-OFF means repression relative to the matched reference, not to zero.
     return on_state - off_state
 
 
@@ -46,7 +48,9 @@ def separation(on_state: pd.DataFrame, off_state: pd.DataFrame) -> pd.Series:
     _aligned(on, off, a, b)
     if a.dropna().lt(0).any() or b.dropna().lt(0).any():
         raise ValueError("Standard errors cannot be negative")
+    # RMS gives the two fitted-state SEs equal weight; it does not estimate replicate variability.
     pooled = np.sqrt((a.pow(2) + b.pow(2)) / 2)
+    # A zero or missing uncertainty cannot support a finite standardized separation.
     return dynamic_range(on, off) / pooled.where(pooled.gt(0))
 
 

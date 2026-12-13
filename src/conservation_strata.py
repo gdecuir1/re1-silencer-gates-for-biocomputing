@@ -17,15 +17,20 @@ CHECKS = ("canonical motif versus own flanks", "above-threshold canonical versus
 def corrected_checks(features, dataset, paired):
     """Keep the original phyloP paired check; stratify the population median check at M_VALUE."""
     native = dataset[dataset.population.isin(["motif", "noMotif"])]
+    # Deduplicate element metadata, not activities; conservation strata count sites once across
+    # contexts.
     metadata = native[["element_id", "population", "fimo_score"]].drop_duplicates()
     if metadata.element_id.duplicated().any():
         raise ValueError("Inconsistent source population or FIMO score across contexts")
     motif = metadata.population.eq("motif")
     if not np.isfinite(metadata.loc[motif, "fimo_score"]).all():
         raise ValueError("Canonical FIMO score missing or nonfinite; cannot assign a stratum")
+    # 20.86 is fixed by motif scoring. Separate weak canonical matches rather than letting them
+    # dominate the median comparison with noMotif controls.
     metadata["stratum"] = np.where(
         ~motif, "noMotif", np.where(metadata.fimo_score.ge(config.M_VALUE), STRATA[0], STRATA[1])
     )
+    # Use per-base phyloP at motif scale; keep block-smoothed phastCons at full-element scale.
     cols = [
         "element_id",
         "population",
@@ -37,6 +42,8 @@ def corrected_checks(features, dataset, paired):
     ]
     if features.element_id.duplicated().any():
         raise ValueError("Duplicate feature element")
+    # Retain sites without verified coordinates so exclusions remain visible in the population
+    # audit.
     observed = metadata.merge(
         features[cols], on=["element_id", "population"], how="left", validate="1:1", indicator=True
     )
@@ -54,6 +61,7 @@ def corrected_checks(features, dataset, paired):
     summaries = []
     for stratum in STRATA:
         group = observed[observed.stratum.eq(stratum)]
+        # Partial-window means are shown separately and do not enter the primary gate.
         for scope in ("complete", "any_observed"):
             status = group.phyloP_motif_coverage_status
             use = (
@@ -86,6 +94,7 @@ def corrected_checks(features, dataset, paired):
             )
     summary = pd.DataFrame(summaries)
     primary = summary[summary.scope.eq("complete")].set_index("stratum")
+    # Keep the original within-element phyloP check unchanged when revising the population check.
     old = paired[paired.track.eq("phyloP") & paired.population.eq("motif")].iloc[0]
     difference = primary.loc[STRATA[0], "median"] - primary.loc["noMotif", "median"]
     verdicts = pd.DataFrame(
@@ -121,6 +130,8 @@ def distribution_figure(observed, directory):
     values = primary.phyloP_motif_mean.to_numpy()
     if not len(values):
         raise ValueError("No complete motif windows for distribution plot")
+    # Shared 0.25-wide bins compare distributions on one scale; the empirical CDF avoids bin
+    # dependence.
     edges = np.arange(np.floor(values.min() * 4) / 4, np.ceil(values.max() * 4) / 4 + 0.251, 0.25)
     plt.rcParams.update({"font.size": 11, "svg.hashsalt": "re1-conservation-strata"})
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
@@ -145,6 +156,8 @@ def distribution_figure(observed, directory):
             linewidth=1.8,
             color=color,
         )
+    # Show the pooled canonical distribution beside its strata instead of asserting a fitted
+    # mixture.
     pooled = primary.loc[primary.population.eq("motif"), "phyloP_motif_mean"]
     axes[0].hist(
         pooled,

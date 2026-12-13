@@ -21,12 +21,14 @@ def read_rows(path):
     with path.open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     ids = [row["element_id"] for row in rows]
+    # Each element must contribute once so flow widths cannot double-count duplicate records.
     if not rows or len(ids) != len(set(ids)):
         raise ValueError(f"Empty or duplicate element IDs: {path}")
     return {row["element_id"]: row for row in rows}
 
 
 def ribbon(ax, x0, x1, top0, top1, width, color):
+    # The bend controls appearance only; ribbon width remains the observed element count.
     bend = (x1 - x0) * 0.45
     vertices = [
         (x0, top0),
@@ -52,12 +54,14 @@ def ribbon(ax, x0, x1, top0, top1, width, color):
 def main():
     mapped_rows = read_rows(ROOT / "data/processed/pilot_mouse/orthologs.mm39.csv")
     scores = read_rows(ROOT / "data/processed/pilot_mouse/fimo_scores.csv")
+    # Matching cohorts are required before combining mapping and scoring counts.
     if mapped_rows.keys() != scores.keys():
         raise ValueError("Mapping and scoring IDs differ")
     for element_id, row in mapped_rows.items():
         score = scores[element_id]
         if row["call"] != score["call"]:
             raise ValueError(f"Mapping/scoring calls disagree: {element_id}")
+        # Only jointly mapped elements were scored; an unscored element is not a negative motif hit.
         allowed = {"present", "absent"} if row["call"] == "MAPPED" else {"unscored"}
         if score["motif_status"] not in allowed:
             raise ValueError(f"Unexpected score status: {element_id}")
@@ -68,6 +72,7 @@ def main():
     mapped, absent, undetermined = (counts[k] for k in ("MAPPED", "ABSENT", "UNDETERMINED"))
     hits = Counter(row["motif_status"] for row in scores.values())
     present, negative = hits["present"], hits["absent"]
+    # FIMO percentages use mapped elements as their denominator, unlike mapping percentages.
     if present + negative != mapped:
         raise ValueError("Scored total differs from mapped total")
 
@@ -150,6 +155,7 @@ def main():
         fontsize=10,
         color="#444444",
     )
+    # The displayed 20.86 m-value labels the existing scans; this script does no rescoring.
     fig.text(
         0.055,
         0.06,

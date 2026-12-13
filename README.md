@@ -14,6 +14,7 @@ Gabrielle DeCuir and Vrinda Sehgal · Johns Hopkins Applied Comparative Genomics
 - **Enhancer context changes repression:** the SK-N-SH motif-versus-noMotif gap is **0.74** with En02 and **−0.01** with En21; score–repression correlations span **0.57 to 0.28** across **20** contexts. [Context ranking](results/tables/analysis_dataset.md)
 - **Operating regions and candidates:** **5** contexts pass the ON/range screen. **1,108** scrambled-paired candidates qualify for ranking by their weakest measured context percentile; **184** are excluded for insufficient coverage. [Gate metrics](results/tables/gate_metrics.md)
 - **Chain-only classification mixes distinct evidence:** the **390** mouse-pilot elements resolve into **20 retention candidates, 18 nonretention candidates, 63 unresolved and 289 human-weak sites**. [Pilot evidence](results/tables/pilot_mouse_evidence.md)
+- **The usable screen is enhancer-driven, and the conservation gain is not confined to cancer lines:** enhancer identity explains **87.75%** of ON-activity variation across the 20 contexts against **5.79%** for cell line. Removing the usability screen, all **20** contexts are measurable; GM12878 shows positive mean gains in **3 of 5** enhancers (**+0.019 to +0.024**), none consistent in every fold. [Gain across all contexts](results/tables/gain_by_context.md)
 
 ## The question and current state
 
@@ -121,6 +122,56 @@ The fixed comparison uses **1,151** complete-case elements across the requested 
 
 Source: [held-out validation](results/tables/heldout_validation.md), including every fold's scores and sample sizes. Conservation improves dynamic-range prediction in every fold for HepG2/En19, K562/En09, K562/En19 and SK-N-SH/En19. K562/En11 and robustness each improve in **4/5** folds and fail the strict every-fold consistency criterion. Across all six outcomes and five folds, **28 of 30** comparisons are positive; both negatives fall in the fold with the highest baseline correlation for its outcome (0.645 and 0.659, against 0.40–0.61 in the remaining folds), where motif score alone leaves least room to improve. The result supports a modest, consistent predictive gain. Fold assignments and their provenance are versioned in `results/folds/`.
 
+### Cell line, enhancer and the cancer-line question
+
+Every context passing the operating-region screen uses a cancer-derived line, and GM12878, the only
+non-cancer line in the panel, never passes. Three analyses separate the possible explanations.
+
+**Enhancer identity, not cell line, governs the ON state.** A balanced two-factor sums-of-squares
+decomposition of the 20 context medians attributes ON-activity variation almost entirely to the enhancer.
+Dynamic range splits more evenly across all four lines, and becomes enhancer-dominated once GM12878 is removed.
+
+| Response | Lines | Cell-line share | Enhancer share | Interaction + noise |
+| --- | --- | ---: | ---: | ---: |
+| Median ON | All four | 5.79% | 87.75% | 6.46% |
+| Median dynamic range | All four | 32.41% | 31.16% | 36.43% |
+| Median dynamic range | Excluding GM12878 | 5.54% | 79.68% | 14.77% |
+
+The design has one observation per cell/enhancer combination, so the interaction model is saturated and the
+remainder cannot separate genuine interaction from noise in the medians. No inferential p-values are reported.
+Source: `results/tables/variance_shares.csv`.
+
+**GM12878's compression extends to constructs with no intact motif.** Comparing activity distributions per
+cell line across the three populations, GM12878's interquartile range is roughly half that of the other lines
+in every population, including negative controls that contain no silencer at all.
+
+| Population | GM12878 IQR / median IQR of other three lines |
+| --- | ---: |
+| NegCtrl | 0.61 |
+| Scrambled | 0.59 |
+| Canonical motif | 0.53 |
+
+Because the compression is present in constructs that cannot be repressed by REST, GM12878's difference cannot
+be attributed to RE1 silencing alone. This does not establish a measurement floor: broader differences in
+enhancer activity, cell biology or normalization produce the same signature, and the analysis pools enhancers
+within each line. Source: `results/tables/control_distributions.csv`, figure `results/figures/control_distributions.*`.
+
+**The conservation gain is measurable in all 20 contexts.** Dropping the usability screen and running the same
+chromosome-grouped folds and rank-linear models everywhere, every context clears the minimum fold size and
+returns a gain. GM12878 gives positive mean gains with En09, En19 and En21 (+0.019, +0.020, +0.024, each
+improving in 4 of 5 folds) and negative means with En02 and En11. None improves in every fold, so consistent
+gain is not demonstrated there, but absence is not demonstrated either.
+
+Gain tracks median dynamic range across the 20 contexts at descriptive Spearman **0.662**, which is the more
+parsimonious reading: the gain appears where there is range to measure. With a single non-cancer line, cancer
+status stays fully confounded with that line's identity, lineage and experimental conditions, so no cancer
+effect is claimed. Source: [gain across all contexts](results/tables/gain_by_context.md), figures
+`results/figures/gain_by_context.*` and `results/figures/gain_vs_range.*`.
+
+Expanding the cohort to all contexts reclusters the shared union to 1,152 elements in 1,144 CD-HIT groups and
+changes the fold assignment of 123 of the 1,151 original elements. The original held-out validation outputs are
+preserved unchanged.
+
 ### Chain lifting alone contaminates ortholog classification
 
 The mouse pilot exposes distinct sources of contamination in chain-based present/absent calls:
@@ -188,6 +239,9 @@ Paths are relative to the repository root. **Complete** means implemented and ru
 | Conservation extraction, corrected gate, join and endpoint previews | Complete; offline replay uses cached windows | `src/conservation.py`, `src/conservation_io.py`, `src/conservation_pipeline.py`, `src/conservation_gate_preview.py` | `conservation` | `data/processed/conservation_features.csv`, `analysis_dataset_conservation.csv` | [Conservation](results/tables/conservation.md) |
 | Chromosome/CD-HIT grouped folds | Complete; assignments committed | `src/folds.py`, `src/heldout_validation.py` | `validate-models` | `results/folds/heldout_assignments.csv` | [Fold construction](results/tables/heldout_validation.md) |
 | FIMO-only and FIMO-plus-phyloP rank-linear models | Complete; no tuning | `src/heldout_validation.py` | `validate-models` | `results/tables/heldout_scores.csv`, `heldout_predictions.csv` | [Held-out results](results/tables/heldout_validation.md) |
+| Cell-line versus enhancer variance split | Complete | `src/variance_split.py` | `variance-split` | `results/tables/variance_shares.csv` | README, this page |
+| Per-line control and scrambled activity distributions | Complete | `src/control_distributions.py` | `control-distributions` | `results/tables/control_distributions.csv`, `results/figures/control_distributions.*` | README, this page |
+| Conservation gain in all 20 contexts, screen removed | Complete; no tuning | `src/conservation_gain_by_context.py` | `gain-by-context` | `results/tables/gain_by_context.csv`, `results/figures/gain_by_context.*`, `gain_vs_range.*` | [Gain across all contexts](results/tables/gain_by_context.md) |
 | Additional species: rheMac10, canFam6, bosTau9, monDom5 | Scoped out; not run | Shared `src/orthologs.py`, `src/rescue.py`; mouse orchestration remains specific | None | No validated expanded comparison | None |
 | Cofactor ChIP-seq features | Scoped out; not built | No production feature module | None | None | None |
 | Cofactor and gapped-k-mer models | Scoped out; explicit scaffolds | `src/model_scaffold.py` | None | No fitted models | None |
@@ -230,6 +284,9 @@ make dataset
 make gate-metrics
 make conservation
 make validate-models
+make variance-split
+make control-distributions
+make gain-by-context
 ```
 
 Use `make TARGET PYTHON=/path/to/python` to select an interpreter. Reference acquisition is explicit and separate: `src/fetch_lift_inputs.py` fetches human conversion inputs, `src/fetch_mouse_scoring_inputs.py` fetches mouse scoring inputs, and `scripts/fetch_genomes.sh` manages manual genome downloads. See the [data catalog](data/README.md) for source locations and provenance. The scoring audit also requires its cached author result tables and score evidence; the analysis targets do not fetch missing inputs.

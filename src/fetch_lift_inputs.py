@@ -37,6 +37,7 @@ def remote_size(url: str) -> int:
     ]
     if not sizes or sizes[-1] <= 0:
         raise ValueError(f"No usable Content-Length for {url}")
+    # After redirects, the last Content-Length belongs to the final response.
     return sizes[-1]
 
 
@@ -53,6 +54,7 @@ def fetch(url: str, path: Path, size: int, expected_md5: str | None = None) -> P
         raise ValueError("Require HTTPS and a destination under data/")
     relative = path.relative_to(config.ROOT).as_posix()
     ledger = config.DATA_DIR / "README.md"
+    # A familiar filename is insufficient: complete caches must match size and provenance.
     if path.exists():
         digest = local_md5(path)
         if path.stat().st_size != size or (expected_md5 and digest != expected_md5):
@@ -91,6 +93,7 @@ def fetch(url: str, path: Path, size: int, expected_md5: str | None = None) -> P
     if partial.stat().st_size != size:
         raise ValueError(f"Incomplete {relative}: {partial.stat().st_size} != {size} bytes")
     digest = local_md5(partial)
+    # Only a supplied publisher checksum verifies identity beyond this local download record.
     if expected_md5 and digest != expected_md5:
         raise ValueError(f"MD5 mismatch for {relative}: observed {digest}; expected {expected_md5}")
     partial.replace(path)
@@ -113,11 +116,13 @@ def main() -> None:
         (f"{BASE}/hg19/database/rmsk.sql", config.HG19_REPEATS.parent / "hg19.rmsk.sql"),
         (f"{BASE}/hg19/database/rmsk.txt.gz", config.HG19_REPEATS),
     ]
+    # The large reference requires a separate explicit flag from the smaller lift inputs.
     if args.genome:
         specs += [
             (f"{BASE}/hg38/bigZips/md5sum.txt", config.HG38_TWOBIT.parent / "hg38.md5sum.txt"),
             (f"{BASE}/hg38/bigZips/hg38.2bit", config.HG38_TWOBIT),
         ]
+    # Show the entire transfer budget before starting any download.
     sizes = [remote_size(url) for url, _ in specs]
     total = 0
     for (_url, path), size in zip(specs, sizes, strict=True):
@@ -126,6 +131,8 @@ def main() -> None:
     print(f"Planned reference bytes (including caches): {total:,}", flush=True)
     for (url, path), size in zip(specs, sizes, strict=True):
         expected = None
+        # The manifest is fetched first so the genome is checked before receiving its final
+        # filename.
         if path == config.HG38_TWOBIT:
             manifest = (path.parent / "hg38.md5sum.txt").read_text()
             matches = [

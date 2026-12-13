@@ -40,6 +40,7 @@ LOCAL_INFO = config.RAW_DIR / "tools" / "twoBitInfo"
 REPORT = config.TABLES_DIR / "pilot_setup.md"
 BED = config.PROCESSED_DIR / f"pilot_{config.PILOT_CHROM}.bed"
 EVIDENCE = config.PROCESSED_DIR / "pilot_setup"
+# A fixed seed makes the same ten written BED records reproducible across replays.
 SAMPLE_SEED = 20261108
 SAMPLE_COUNT = 10
 
@@ -53,6 +54,7 @@ def fetch_metadata(assemblies: tuple[str, ...] = ("hg38",)) -> list[str]:
     """Acquire bounded metadata only; surface every failed fetch without inventing data."""
     errors = []
     for assembly in assemblies:
+        # Small metadata files establish reference identity without fetching complete genomes.
         for suffix, remote in (
             ("chrom.sizes", f"{assembly}.chrom.sizes"),
             ("md5sum.txt", "md5sum.txt"),
@@ -66,6 +68,7 @@ def fetch_metadata(assemblies: tuple[str, ...] = ("hg38",)) -> list[str]:
             except (ValueError, OSError, RuntimeError) as exc:
                 errors.append(f"{assembly}/{remote}: {exc}")
     if not info_executable():
+        # UCSC binaries are platform-specific; do not substitute a guessed architecture.
         systems = {
             ("Darwin", "arm64"): "macOSX.arm64",
             ("Darwin", "x86_64"): "macOSX.x86_64",
@@ -93,6 +96,7 @@ def parse_sizes(text: str) -> dict[str, int]:
     sizes = {}
     for line in text.splitlines():
         fields = line.split()
+        # Reject duplicate contigs and malformed responses before using reference bounds.
         if len(fields) != 2 or fields[0] in sizes:
             raise ValueError(f"Invalid or duplicate chromosome-size row: {line!r}")
         length = int(fields[1])
@@ -146,6 +150,7 @@ def verify_genome(assembly: str, executable: str | None) -> dict:
                     if len(line.split()) == 2
                     and line.split()[1].lstrip("*").removeprefix("./") == f"{assembly}.2bit"
                 ]
+                # A checksum for another file in the directory cannot validate this genome.
                 if len(matches) != 1 or len(matches[0]) != 32:
                     raise ValueError(f"No unique publisher MD5 for {assembly}.2bit")
                 result["expected_md5"] = matches[0].lower()
@@ -154,6 +159,7 @@ def verify_genome(assembly: str, executable: str | None) -> dict:
     if not path.is_file():
         result["errors"].append(f"Missing file: {path}")
         return result
+    # Record size and modification time to detect a download changing during verification.
     before = path.stat()
     result["file_bytes"] = before.st_size
     if not before.st_size:
@@ -176,10 +182,12 @@ def verify_genome(assembly: str, executable: str | None) -> dict:
                 )
             observed = parse_sizes(completed.stdout)
             result.update(sequence_count=len(observed), total_bases=sum(observed.values()))
+            # Compare every contig, including alternate and unplaced sequences, not just a total.
             if expected is not None and observed != expected:
                 result["errors"].append("Sequence names/lengths differ from UCSC chrom.sizes")
         except (ValueError, OSError, RuntimeError) as exc:
             result["errors"].append(str(exc))
+    # A readable index cannot establish that all reference sequence bytes are intact.
     result["observed_md5"] = local_md5(path)
     if result["expected_md5"] and result["observed_md5"] != result["expected_md5"]:
         result["errors"].append(
@@ -210,6 +218,7 @@ def verify_step(step: str) -> list[dict]:
     """
     if step not in STEP_ASSEMBLIES:
         raise ValueError(f"Unknown genome-verification step: {step}")
+    # Verify only the references consumed by this step so unused species cannot block it.
     return [verify_genome(assembly, info_executable()) for assembly in STEP_ASSEMBLIES[step]]
 
 
@@ -220,10 +229,13 @@ def choose_pilot(frame: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"Missing columns: {sorted(missing)}")
     if not frame.working_build.eq("hg38").all():
         raise ValueError("Input working_build must be hg38 for every row")
+    # Choose canonical sites on the configured chromosome using verified working coordinates.
     pilot = frame.loc[frame.project.eq("motif") & frame.chrom.eq(config.PILOT_CHROM)].copy()
+    # These are pilot cohort-size bounds, not element lengths or activity thresholds.
     if not 150 <= len(pilot) <= 600:
         alternatives = frame.loc[frame.project.eq("motif")].groupby("chrom").size()
         alternatives = alternatives.loc[alternatives.between(150, 600)]
+        # The 350-element target only ranks suggestions; the code never switches chromosomes.
         ranked = sorted(alternatives.items(), key=lambda item: (abs(item[1] - 350), item[0]))
         suggestion = (
             f"Consider {ranked[0][0]} ({ranked[0][1]} canonical elements)"
@@ -244,6 +256,7 @@ def choose_pilot(frame: pd.DataFrame) -> pd.DataFrame:
             raise ValueError(f"Invalid integer coordinates in {column}; refusing to round")
         pilot[column] = values.astype("int64")
     widths = pilot.end - pilot.start
+    # BED is zero-based half-open, so a full source element has end minus start equal to 200.
     invalid = widths.ne(200) | pilot.start.lt(0)
     if invalid.any():
         raise ValueError(
@@ -255,6 +268,7 @@ def choose_pilot(frame: pd.DataFrame) -> pd.DataFrame:
     assert widths.eq(config.ELEMENT_LENGTH).all(), "Pilot interval widths must equal 200"
     if "strand" in pilot and not pilot.strand.isin(["+", "-"]).all():
         raise ValueError("Pilot strand must be '+' or '-'")
+    # The pilot requires full, unambiguous library cores rather than padded or repaired DNA.
     if not pilot.sequence.str.fullmatch("[ACGT]{200}").all():
         raise ValueError("Expected uppercase, sequence-verified 200 bp library cores")
     return pilot.sort_values(["start", "end", "element_id"], kind="stable").reset_index(drop=True)
@@ -281,6 +295,7 @@ def regression(pilot: pd.DataFrame, candidate: Path) -> list[dict]:
         raise FileNotFoundError("twoBitToFa is not on PATH")
     lines = candidate.read_text().splitlines()
     assert len(lines) == len(pilot), "Written BED count differs from selected pilot"
+    # Sample the written file itself so a BED serialization mistake is observable.
     indices = sorted(random.Random(SAMPLE_SEED).sample(range(len(lines)), SAMPLE_COUNT))
     sampled = EVIDENCE / "sample.bed"
     sampled.write_text("\n".join(lines[i] for i in indices) + "\n")
@@ -305,6 +320,8 @@ def regression(pilot: pd.DataFrame, candidate: Path) -> list[dict]:
             end=row.end,
             strand=getattr(row, "strand", "+"),
             length=len(sequences[row.element_id]),
+            # Require the intended orientation; accepting either strand would hide a strand-writing
+            # error.
             exact=sequences[row.element_id] == row.sequence,
         )
         for row in sample.itertuples(index=False)
@@ -429,6 +446,7 @@ def main() -> None:
     BED.unlink(missing_ok=True)  # Never leave an old consumable pilot after a failed rerun.
     errors = fetch_metadata(STEP_ASSEMBLIES["pilot"]) if args.fetch_metadata else []
     genomes = verify_step("pilot")
+    # No pilot can be published from a failed reference-integrity gate.
     if errors or any(row["status"] != "PASS" for row in genomes):
         report(genomes, errors=errors)
         raise SystemExit(1)
@@ -445,6 +463,7 @@ def main() -> None:
                 "Pilot BED regression failed: inspect coordinates/strand; do not change the lift"
             )
         BED.parent.mkdir(parents=True, exist_ok=True)
+        # Publish only after the sampled BED sequences reproduce the verified library DNA.
         candidate.replace(BED)
     except (OSError, ValueError, RuntimeError, AssertionError) as exc:
         errors.append(str(exc))

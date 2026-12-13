@@ -24,6 +24,7 @@ def baseline(motif_score: pd.Series, target: pd.Series, folds: pd.Series) -> pd.
     Raises:
         NotImplementedError: Model specification has not been scientifically verified.
     """
+    # Production rank-linear comparisons live in heldout_validation; this API remains a stub.
     raise NotImplementedError("Specify and validate the motif-only baseline before fitting")
 
 
@@ -112,8 +113,10 @@ def evaluate_folds(predictions: pd.DataFrame) -> pd.DataFrame:
     validate_ids(predictions["cell_type"], unique=False)
     if predictions["fold"].isna().any():
         raise ValueError("fold must not be missing")
+    # This legacy evaluator has no enhancer key; production context-specific evaluation is separate.
     if predictions.duplicated(["element_id", "cell_type"]).any():
         raise ValueError("Duplicate held-out element/cell predictions")
+    # Repeated cell measurements must not place one element in multiple held-out folds.
     if predictions.groupby("element_id")["fold"].nunique().gt(1).any():
         raise ValueError("An element appears in multiple held-out folds")
     values = predictions.copy()
@@ -121,10 +124,12 @@ def evaluate_folds(predictions: pd.DataFrame) -> pd.DataFrame:
         values[column] = pd.to_numeric(values[column], errors="coerce")
         if not np.isfinite(values[column]).all():
             raise ValueError(f"{column} must contain finite numeric values")
+    # AUROC requires supplied binary truth; the evaluator does not invent a silencer cutoff.
     if not values["positive"].isin([0, 1]).all():
         raise ValueError("positive must contain explicit binary labels (0/1)")
     rows = []
     for (fold, cell), group in values.groupby(["fold", "cell_type"], sort=True):
+        # Constant or undersized folds have undefined correlation, not zero predictive performance.
         correlation_ok = (
             len(group) >= 2
             and group["observed"].nunique() > 1

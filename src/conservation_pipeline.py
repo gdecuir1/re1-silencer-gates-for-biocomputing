@@ -32,11 +32,14 @@ def window_summary(values):
     """Observed-base summaries with explicit denominators; unknown is never neutral."""
     if values.ndim != 2 or np.isinf(values).any():
         raise ValueError("Expected finite-or-missing per-base matrix")
+    # Coverage is the denominator: a missing base must not count as neutral conservation.
     n = np.isfinite(values).sum(axis=1)
     total = values.shape[1]
     mean = np.divide(np.nansum(values, axis=1), n, out=np.full(len(values), np.nan), where=n > 0)
     maximum = np.max(np.where(np.isfinite(values), values, -np.inf), axis=1)
+    # The temporary -infinity sentinel is only for reduction, never a reported conservation value.
     maximum[n == 0] = np.nan
+    # Negative phyloP represents faster-than-neutral change and remains in means and maxima.
     positive = ((values > 0) & np.isfinite(values)).sum(axis=1)
     fraction = np.divide(positive, n, out=np.full(len(values), np.nan), where=n > 0)
     return dict(
@@ -66,7 +69,11 @@ def summarize(elements, arrays, absent):
         if track == "phastCons" and ((values < 0) | (values > 1)).any():
             raise ValueError("Invalid phastCons probability")
         reverse = elements.strand.eq("-").to_numpy()
+        # Cached bases run in genomic order; reverse them before applying sequence-oriented motif
+        # offsets.
         values[reverse] = values[reverse, ::-1]
+        # The motif span is inclusive (90,110); right + 1 makes a 21-base Python slice.
+        # The flank contains the other 179 bases, without counting the motif twice.
         regions = dict(
             element=values,
             motif=values[:, left : right + 1],
@@ -90,6 +97,8 @@ def coverage_table(features):
                     if population == "all"
                     else features[features.population.eq(population)]
                 )
+                # Count incomplete windows explicitly rather than hiding them inside observed-base
+                # averages.
                 status = group[f"{track}_{window}_coverage_status"]
                 rows.append(
                     dict(
@@ -109,10 +118,12 @@ def coverage_table(features):
 
 def sanity_checks(features):
     """Predeclared direction checks on fully covered windows, evaluated for both tracks."""
+    # Retain the original checks as evidence; corrected_checks below governs the production join.
     paired, distributions, verdicts = [], [], []
     for track in ("phyloP", "phastCons"):
         for population in ("motif", "noMotif"):
             group = features[features.population.eq(population)]
+            # A fully covered element makes its motif and flank a comparable within-element pair.
             full = group[f"{track}_element_coverage_status"].eq("complete")
             delta = group.loc[full, f"{track}_motif_mean"] - group.loc[full, f"{track}_flank_mean"]
             median = float(delta.median()) if len(delta) else np.nan
@@ -190,6 +201,8 @@ def join_features(dataset, features, verdicts):
         raise ValueError("Conservation sanity gate failed; join prohibited")
     if dataset.duplicated(KEY).any() or features.element_id.duplicated().any():
         raise ValueError("Duplicate analysis key or conservation element")
+    # phyloP resolves individual motif bases; phastCons smooths broader blocks, so only
+    # its full-element features enter the joined analysis dataset.
     columns = ["element_id"] + [
         c for c in features if c.startswith(("phyloP_", "phastCons_element_"))
     ]
@@ -198,6 +211,7 @@ def join_features(dataset, features, verdicts):
     )
     if len(result) != len(dataset) or not result[KEY].equals(dataset[KEY]):
         raise AssertionError("Conservation join changed source row count or order")
+    # Adding conservation must not change activity, enhancer identity or source missingness.
     pd.testing.assert_frame_equal(result[dataset.columns], dataset)
     result["missing_conservation_coordinates"] = ~result.element_id.isin(features.element_id)
     for track in ("phyloP", "phastCons"):
@@ -211,11 +225,16 @@ def partial_spearman(x, y, z):
     values = np.column_stack([x, y, z])
     if len(values) < 4 or not np.isfinite(values).all():
         return np.nan
+    # This is an in-sample descriptive correlation; held-out models learn ranks from training data
+    # only.
     ranks = np.column_stack([rankdata(values[:, i], method="average") for i in range(3)])
     if any(np.ptp(ranks[:, i]) == 0 for i in range(3)):
         return np.nan
     design = np.column_stack([np.ones(len(values)), ranks[:, 2]])
+    # Remove ranked FIMO from both ranked variables before correlating their residuals.
     residuals = ranks[:, :2] - design @ np.linalg.lstsq(design, ranks[:, :2], rcond=None)[0]
+    # The tiny tolerance catches numerically zero residual variation, where correlation is
+    # undefined.
     if np.any(np.linalg.norm(residuals, axis=0) < 1e-10):
         return np.nan
     return float(np.corrcoef(residuals.T)[0, 1])
@@ -225,10 +244,13 @@ def preview(joined):
     """Descriptive canonical-element correlations per passing context, same-case raw/partial."""
     rows = []
     for cell, enhancer in CONTEXTS:
+        # Each cell/enhancer has a different baseline; pooling them would change the repression
+        # question.
         g = joined[
             joined.population.eq("motif") & joined.cell_type.eq(cell) & joined.enhancer.eq(enhancer)
         ]
         full = g.phyloP_motif_coverage_status.eq("complete")
+        # Raw and partial correlations must use identical complete cases to make them comparable.
         valid = g.loc[full].dropna(subset=["phyloP_motif_mean", "repression", "fimo_score"])
         raw = (
             float(spearmanr(valid.phyloP_motif_mean, valid.repression).statistic)
@@ -487,6 +509,7 @@ def main():
     )
     features = summarize(elements, arrays, absent)
     original_manifest = json.loads((ORIGINAL / "conservation_manifest.json").read_text())
+    # Check design may change, but the cached conservation measurements must stay byte-identical.
     feature_hash = hashlib.sha256(
         features.to_csv(index=False, float_format="%.17g").encode()
     ).hexdigest()
@@ -494,8 +517,11 @@ def main():
         raise ValueError("Recomputed cached features differ from the original extraction")
     coverage = coverage_table(features)
     paired, distributions, original_verdicts = sanity_checks(features)
+    # The revised comparison uses the fixed 20.86 score strata, not a threshold chosen for
+    # conservation.
     verdicts, observed, strata = corrected_checks(features, dataset, paired)
     passed = bool(verdicts.passed.all())
+    # A failed corrected gate blocks the join and both previews, while preserving diagnostic tables.
     joined = join_features(dataset, features, verdicts) if passed else None
     correlations = preview(joined) if passed else pd.DataFrame()
     gate_inputs = []
@@ -508,6 +534,7 @@ def main():
         for path in (gate_path, candidate_path):
             if digest(path) != gate_manifest["outputs"][str(path.relative_to(config.ROOT))]:
                 raise ValueError(f"Gate outcome source hash mismatch: {path}")
+        # Matched scrambled dynamic range is a different endpoint from NegCtrl-relative repression.
         gate_table, gate_cases, gate_summary = conservation_gate_preview.analyze(
             features,
             pd.read_csv(gate_path, low_memory=False),
@@ -590,6 +617,8 @@ def main():
         *snapshots,
         *gate_inputs,
     ]
+    # Keep the failed original gate archived and publish new diagnostics only after staging
+    # succeeds.
     with TemporaryDirectory(prefix="conservation-publish-", dir=config.PROCESSED_DIR) as temp:
         staging = Path(temp)
         staged = {}

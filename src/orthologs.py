@@ -41,6 +41,7 @@ def _read_bed(path: Path, *, unmapped: bool = False) -> pd.DataFrame:
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
+        # liftOver attaches failure reasons as comments before the original unmapped BED record.
         if line.startswith("#"):
             reason = line.lstrip("#").strip()
             continue
@@ -53,6 +54,7 @@ def _read_bed(path: Path, *, unmapped: bool = False) -> pd.DataFrame:
     frame = pd.DataFrame(rows, columns=columns)
     for column in ("start", "end"):
         frame[column] = pd.to_numeric(frame[column], errors="raise")
+    # Source failures retain 200 bp width; mapped target intervals can expand or contract.
     validate_intervals(frame, full_elements=unmapped)
     return frame
 
@@ -96,6 +98,7 @@ def lift_elements(
         run_command(
             [
                 executable,
+                # This is chain-mapped coverage, not nucleotide identity between the two sequences.
                 f"-minMatch={min_match}",
                 str(source),
                 str(chain),
@@ -104,6 +107,7 @@ def lift_elements(
             ]
         )
         result = LiftOverResult(_read_bed(mapped), _read_bed(unmapped, unmapped=True))
+    # Count failures too, so a missing output cannot masquerade as biological absence.
     returned = pd.concat([result.mapped["element_id"], result.unmapped["element_id"]])
     if returned.duplicated().any() or set(returned) != set(elements["element_id"]):
         raise ValueError("liftOver output must account for every element exactly once")
@@ -126,6 +130,7 @@ def extract_sequences(
     Raises:
         ValueError: bedtools silently skips a chromosome or truncates an interval.
     """
+    # Target coordinates are half-open BED intervals whose widths can differ from 200 bp.
     validate_intervals(intervals, full_elements=False)
     genome = Path(genome).resolve()
     if not genome.is_file():
@@ -137,6 +142,7 @@ def extract_sequences(
         bed, output = temporary / "input.bed", temporary / "sequences.tsv"
         write_bed(intervals, bed)
         run_command(
+            # Stranded extraction keeps sequence orientation consistent with the library oligo.
             [executable, "getfasta", "-fi", str(genome), "-bed", str(bed), "-s", "-bedOut"],
             stdout_path=output,
         )
@@ -156,6 +162,7 @@ def extract_sequences(
         if not (result[column].to_numpy() == expected[column].to_numpy()).all():
             raise ValueError(f"bedtools changed input {column}")
     validate_sequences(result["sequence"], length=None)
+    # Detect boundary truncation even when the extraction program exits successfully.
     if not result["sequence"].str.len().eq(result["end"] - result["start"]).all():
         raise ValueError("bedtools returned truncated sequences")
     return result

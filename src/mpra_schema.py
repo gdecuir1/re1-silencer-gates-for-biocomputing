@@ -32,6 +32,7 @@ def _mapping(mapping: Mapping[str, str | None], required: set[str]) -> dict[str,
     if missing or unset:
         raise ValueError(f"Fill column mapping in config: missing keys={missing}; unset={unset}")
     result = dict(mapping)
+    # Distinct canonical fields must not accidentally reuse one source column.
     if len(set(result.values())) != len(result):
         raise ValueError("Column mapping reuses a source column")
     return result
@@ -55,6 +56,7 @@ def validate_mpra(
     count = frame["element_id"].nunique()
     if expected_elements < 1 or count != expected_elements:
         raise ValueError(f"Expected {expected_elements} elements; found {count}")
+    # This legacy contract has no enhancer key; it cannot represent the production context grain.
     if frame.duplicated(["element_id", "cell_type"]).any():
         raise ValueError("Duplicate (element_id, cell_type) pairs")
     if not frame["cell_type"].isin(config.CELL_TYPES).all():
@@ -62,9 +64,11 @@ def validate_mpra(
     counts = frame.groupby("element_id")["cell_type"].nunique()
     if not counts.eq(len(config.CELL_TYPES)).all():
         raise ValueError(f"Each element must have all cell types: {config.CELL_TYPES}")
+    # Missing activity is rejected here, unlike the source-preserving production dataset.
     activity = pd.to_numeric(frame["repression"], errors="coerce")
     if not np.isfinite(activity).all():
         raise ValueError("repression must contain finite numeric values; missing values forbidden")
+    # An element may change activity across cells, but its sequence and coordinates must agree.
     metadata = [column for column in frame if column not in ("cell_type", "repression")]
     for column in metadata:
         if frame.groupby("element_id")[column].nunique(dropna=False).gt(1).any():
@@ -109,11 +113,14 @@ def tidy_mpra(
         )
         if set(activity) != set(config.CELL_TYPES):
             raise ValueError(f"repression_columns must map exactly {config.CELL_TYPES}")
+        # Keep activity columns separate from metadata before reshaping.
         if set(mapping.values()).intersection(activity.values()):
             raise ValueError("Metadata and repression mappings must use different source columns")
         require_columns(raw, [*mapping.values(), *activity.values()])
         metadata = raw[list(mapping.values())].rename(columns={v: k for k, v in mapping.items()})
         validate_ids(metadata["element_id"])
+        # Reshaping copies each supplied measurement without averaging contexts or changing its
+        # sign.
         tidy = pd.concat(
             [
                 metadata.assign(cell_type=cell, repression=raw[activity[cell]].to_numpy())

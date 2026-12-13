@@ -50,6 +50,7 @@ COMPARISONS = (
 def extract_intervals(frame: pd.DataFrame, genome: Path, directory: Path) -> dict[str, str]:
     """Extract oriented intervals and require exact IDs and lengths."""
     directory.mkdir(parents=True, exist_ok=True)
+    # Motif and rescue intervals need not have the full element width.
     validate_intervals(frame, full_elements=False)
     bed, fasta = directory / "input.bed", directory / "input.fa"
     write_bed(frame, bed)
@@ -80,6 +81,7 @@ def score_records(records: dict[str, str], directory: Path) -> pd.DataFrame:
     hits["ambiguous_bp"] = hits.element_id.map(
         lambda name: sum(base.upper() not in "ACGT" for base in records[name])
     )
+    # Ambiguous DNA cannot support a confident negative motif call.
     hits["status"] = [
         "unscorable"
         if not row.has_hit or (row.ambiguous_bp and not row.retains_motif)
@@ -97,8 +99,10 @@ def check_reference(directory: Path) -> pd.DataFrame:
     a, b = config.MOTIF_SPAN
     records = {}
     for row in reference["records"]:
+        # Published FIMO positions are one-based inclusive; configured offsets start at zero.
         if (a, b) != (row["fimo_start"] - 1, row["fimo_stop"] - 1):
             raise ValueError("Configured motif span differs from published FIMO coordinates")
+        # Python excludes the slice end, so include the final motif base explicitly.
         core = row["sequence"][a : b + 1]
         expected = row["matched_sequence"]
         if row["fimo_strand"] == "-":
@@ -111,6 +115,7 @@ def check_reference(directory: Path) -> pd.DataFrame:
     compared = observed.merge(
         expected, on="element_id", suffixes=("", "_published"), validate="one_to_one"
     )
+    # The tolerance allows published score rounding, not a fitted rescaling of FIMO.
     if not compared.score.sub(compared.score_published).abs().le(0.00005).all():
         raise ValueError("Current FIMO scores disagree with the published score scale")
     return compared
@@ -131,6 +136,7 @@ def human_scores(
     records = extract_intervals(selected, genome, directory / "reference")
     coordinates = sidecar.set_index("element_id")
     for row in selected.itertuples(index=False):
+        # Check actual reference bases before interpreting a difference as evolutionary.
         if records[row.element_id].upper() != row.sequence.upper():
             raise ValueError(f"Human reference differs from verified library DNA: {row.element_id}")
         for field in ("chrom", "start", "end", "strand"):
@@ -142,6 +148,7 @@ def human_scores(
     if a < pilot_fimo.FLANK_BP or b + 1 + pilot_fimo.FLANK_BP > config.ELEMENT_LENGTH:
         raise ValueError("Human comparison window does not fit inside the element")
     result = selected[["element_id"]].copy()
+    # Separate the canonical site from nearby hits that a wider scan could recover.
     for label, start, end in (
         ("core", a, b + 1),
         ("window", a - pilot_fimo.FLANK_BP, b + 1 + pilot_fimo.FLANK_BP),
@@ -168,6 +175,7 @@ def mapping_requests(sidecar: pd.DataFrame, regional: pd.DataFrame, assembly: st
                     value = row[f"{prefix}_{track}_{key}"]
                     req[f"{label}_{key}"] = int(value) if key in {"start", "end"} else value
             requests.append(req)
+    # Flank geometry also needs chain evidence; two lifted endpoints alone are insufficient.
     for row in regional.loc[regional.valid_pair].to_dict("records"):
         flank = int(row["flank_bp"])
         for track, start, end in (
@@ -224,6 +232,7 @@ def alignment_summary(
                 row[f"{track}_{field}"] = hit[field]
         if "motif" in tracks and "element" in tracks:
             motif, element = tracks["motif"], tracks["element"]
+            # The direct comparison requires a unique shared chain, not just overlapping intervals.
             unique = motif.chain_matches == element.chain_matches == 1
             same = unique and motif.chain_ids == element.chain_ids
             row.update(chain_consistent=bool(same), motif_complete=bool(motif.complete))
@@ -236,6 +245,7 @@ def alignment_summary(
                 if motif.complete
                 else "DISRUPTED_MOTIF"
             )
+        # Flank anchors establish a region, not basewise correspondence of its motif.
         elif source.element_id in rescued.index and rescued.loc[source.element_id, "valid_pair"]:
             left, right = tracks["left"], tracks["right"]
             unique = left.chain_matches == right.chain_matches == 1
@@ -256,10 +266,12 @@ def comparison(row: dict) -> tuple[str, str, str]:
     """Explicit eligibility gate; raw negatives never bypass uncertainty checks."""
     if row["human_core_status"] == "unscorable":
         return "SOURCE_UNSCORABLE", "human_core_unscorable", OrthologState.UNSCORABLE
+    # A weak human starting site cannot establish loss of an above-threshold motif.
     if row["human_core_status"] == "below_threshold":
         return "HUMAN_WEAK", "human_core_below_m_value", OrthologState.UNSCORABLE
     if row["human_core_status"] != "present":
         raise ValueError("Unknown human core status")
+    # Keep alignment uncertainty ahead of the mouse score in the eligibility decision.
     if row["alignment_status"] != "INTACT_MOTIF":
         state = (
             OrthologState.FAILED_LIFT
@@ -282,6 +294,7 @@ def comparison(row: dict) -> tuple[str, str, str]:
             "strong_human_intact_correspondence_mouse_below_threshold",
             OrthologState.NO_MOTIF,
         )
+    # A nearby hit does not certify retention at the corresponding canonical site.
     reason = (
         "nearby_mouse_motif_only"
         if row["mouse_window_status"] == "present"
@@ -299,6 +312,7 @@ def assemble(
     regional: pd.DataFrame,
 ) -> pd.DataFrame:
     """Join all pilot IDs without dropping weak sources or overwriting observations."""
+    # Preserve original mapping calls separately from the stricter comparison labels.
     result = sidecar.copy().rename(
         columns={
             "call": "mapping_call",
@@ -314,12 +328,14 @@ def assemble(
         sidecar.loc[sidecar.call.eq("ABSENT"), "element_id"]
     ):
         raise ValueError("Regional results must cover exactly the neither-track-lifted cohort")
+    # Every pilot ID needs evidence, including weak and unresolved cases.
     for frame in (baseline, human, quality):
         if not frame.element_id.is_unique or set(frame.element_id) != set(result.element_id):
             raise ValueError("Evidence must cover every pilot element exactly once")
     raw = baseline[["element_id", "motif_status", "score"]].rename(
         columns={"motif_status": "mouse_window_status", "score": "mouse_window_score"}
     )
+    # The historical label absent means a low scan score, not proof of motif loss.
     raw["mouse_window_status"] = raw.mouse_window_status.replace(
         {"absent": "below_threshold", "no_hit": "unscorable"}
     )
@@ -344,6 +360,7 @@ def assemble(
     result["eligible_for_direct_comparison"] = result.comparison_status.isin(
         ["RETAINED_CANDIDATE", "NONRETENTION_CANDIDATE"]
     )
+    # Only the two eligible candidate groups enter direct retention comparisons.
     result["exclude_mouse_downstream"] = ~result.eligible_for_direct_comparison
     result["candidate_nonretention"] = result.comparison_status.eq("NONRETENTION_CANDIDATE")
     assert len(result) == len(sidecar) and result.element_id.is_unique
@@ -491,6 +508,7 @@ def main() -> None:
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     manifest_path = OUTPUT / "manifest.json"
+    # Hashes include implementation files, so even comment edits invalidate this strict check.
     if args.check:
         manifest = json.loads(manifest_path.read_text())
         for name, digest in (manifest["inputs"] | manifest["outputs"]).items():
@@ -510,6 +528,7 @@ def main() -> None:
     source = pd.read_csv(config.HG38_ELEMENTS)
     if len(sidecar) != pilot_orthologs.EXPECTED_PILOT_COUNT or not sidecar.element_id.is_unique:
         raise ValueError("Expected the complete unique 390-element pilot")
+    # Use the configured mapping-coverage cutoff consistently; it is not sequence identity.
     if not sidecar.min_match.eq(config.MINMATCH_CROSS_SPECIES).all():
         raise ValueError("Sidecar minMatch differs from config; rebuild pilot-orthologs")
     if set(regional.element_id) != set(sidecar.loc[sidecar.call.eq("ABSENT"), "element_id"]):
@@ -530,6 +549,7 @@ def main() -> None:
         if expected != (row.hg38_motif_start, row.hg38_motif_end):
             raise ValueError("Sidecar motif coordinates are stale; rebuild pilot-orthologs")
     sizes = pilot.parse_sizes((pilot.METADATA / "mm39.chrom.sizes").read_text())
+    # Matching IDs alone cannot establish that scores came from the current windows.
     expected_windows = pilot_fimo.scoring_windows(sidecar, sizes).set_index("element_id")
     if set(baseline.element_id) != set(sidecar.element_id) or not baseline.element_id.is_unique:
         raise ValueError("Baseline IDs differ from the pilot")
@@ -547,6 +567,7 @@ def main() -> None:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     reference = check_reference(OUTPUT / "reference")
     human = human_scores(source, sidecar, config.HG38_TWOBIT, OUTPUT / "human")
+    # Score the corresponding mouse site separately from the broader regional scan.
     core_intervals = sidecar[sidecar.call.eq("MAPPED")][
         [
             "element_id",
@@ -567,6 +588,7 @@ def main() -> None:
     quality = alignment_summary(sidecar, regional, evidence)
     result = assemble(sidecar, baseline, human, core, quality, regional)
     previous_path = SNAPSHOT / "data/processed/pilot_mouse/fimo_scores.csv"
+    # The archived comparison is optional evidence, never the source of current calls.
     previous = pd.read_csv(previous_path) if previous_path.is_file() else None
     report = render(result, previous)
     tables = {
@@ -609,6 +631,7 @@ def main() -> None:
         REFERENCE,
         *sorted((config.ROOT / "src").glob("*.py")),
     ]
+    # Capture implementation and inputs together to make stale evidence detectable.
     manifest = dict(inputs=fingerprints(inputs))
     executables = [shutil.which(name) for name in ("liftOver", "twoBitInfo", "twoBitToFa", "fimo")]
     if not all(executables):
@@ -617,6 +640,7 @@ def main() -> None:
         name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in executables
     }
     REPORT.parent.mkdir(parents=True, exist_ok=True)
+    # Stage tables and their hashes before replacing the published evidence layer.
     with TemporaryDirectory(prefix=".publish-", dir=OUTPUT) as directory:
         replacements = []
         for name, frame in tables.items():

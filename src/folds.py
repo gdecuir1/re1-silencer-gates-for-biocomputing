@@ -31,6 +31,7 @@ def parse_clusters(path: Path) -> pd.DataFrame:
                 raise ValueError("Invalid or duplicate CD-HIT cluster header")
             seen.add(cluster)
         else:
+            # Require full identifiers so truncated CD-HIT names cannot merge distinct elements.
             match = re.fullmatch(r"\s*\d+\s+\d+nt, >(.+)\.\.\. (?:\*|at .+)\s*", line)
             if cluster is None or match is None:
                 raise ValueError(f"Malformed CD-HIT membership line: {line}")
@@ -72,14 +73,19 @@ def cluster_sequences(
         raise ValueError("Require 0.8 <= identity <= 1 and 0 < coverage <= 1")
     if not isinstance(threads, int) or isinstance(threads, bool) or threads < 1:
         raise ValueError("threads must be a positive integer")
+    # CD-HIT word sizes follow the identity range; they are search settings, not new cutoffs.
     word_length = 10 if identity >= 0.9 else 8 if identity >= 0.88 else 7 if identity >= 0.85 else 5
+    # Fixed input order matters because CD-HIT greedily chooses representatives.
     ordered = elements.sort_values("element_id")
+    # Short temporary names avoid external-tool name handling; restore the original IDs afterward.
     aliases = {f"seq_{index}": name for index, name in enumerate(ordered["element_id"])}
     records = dict(zip(aliases, ordered["sequence"].str.upper(), strict=True))
     with TemporaryDirectory(prefix="re1-cdhit-") as directory:
         temporary = Path(directory)
         fasta, output = temporary / "input.fa", temporary / "clusters.fa"
         write_fasta(records, fasta)
+        # The configured 0.95 identity limits sequence differences; 0.95 coverage separately
+        # requires most of both elements to align. Neither is liftOver minMatch.
         run_command(
             [
                 executable,
@@ -97,6 +103,7 @@ def cluster_sequences(
                 str(coverage),
                 "-aL",
                 str(coverage),
+                # Search both strands so reverse-complement similarity is not missed.
                 "-r",
                 "1",
                 "-g",
@@ -153,6 +160,7 @@ def assign_folds(elements: pd.DataFrame, *, n_splits: int = config.N_FOLDS) -> p
             chrom = parent[chrom]
         return chrom
 
+    # A shared cluster links entire chromosomes, including indirect links through other clusters.
     for _, group in elements.groupby("cluster_id", sort=True):
         chromosomes = sorted(group["chrom"].unique())
         for chrom in chromosomes[1:]:
@@ -161,6 +169,7 @@ def assign_folds(elements: pd.DataFrame, *, n_splits: int = config.N_FOLDS) -> p
     result = elements[["element_id", "chrom", "cluster_id"]].copy()
     result["component_id"] = result["chrom"].map(find)
     sizes = result.groupby("component_id").size().to_dict()
+    # Do not break a chromosome or cluster just to force the requested fold count.
     if len(sizes) < n_splits:
         raise ValueError(
             f"Only {len(sizes)} independent chromosome/cluster components for "
@@ -168,11 +177,13 @@ def assign_folds(elements: pd.DataFrame, *, n_splits: int = config.N_FOLDS) -> p
         )
     totals = [0] * n_splits
     allocation: dict[str, int] = {}
+    # Balance whole components by size with deterministic ties, without looking at outcomes.
     for component in sorted(sizes, key=lambda key: (-sizes[key], key)):
         fold = min(range(n_splits), key=lambda index: (totals[index], index))
         allocation[component] = fold
         totals[fold] += sizes[component]
     result["fold"] = result["component_id"].map(allocation)
+    # This prevents splitting detected clusters, not all possible transposon-family relatives.
     for column in ("chrom", "cluster_id"):
         if result.groupby(column)["fold"].nunique().gt(1).any():
             raise RuntimeError(f"Internal leakage guard failure: {column} spans folds")

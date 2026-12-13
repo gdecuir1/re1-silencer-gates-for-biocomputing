@@ -18,6 +18,10 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
@@ -442,6 +446,81 @@ def cancer_table(frame):
     return pd.DataFrame(records)
 
 
+def draw(table, directory):
+    """Plot the four full-grid response decompositions without refitting them."""
+    # Keep the reduced cancer-line refits out of the full-grid comparison.
+    shares = table.loc[table.record.eq("median_ss") & table.fit.eq("four_lines")].pivot(
+        index="outcome", columns="component", values="share"
+    ).loc[list(OUTCOMES), ["cell_type", "enhancer", LEFTOVER]]
+    if not np.isfinite(shares.to_numpy()).all() or not np.allclose(shares.sum(axis=1), 1):
+        raise ValueError("Figure requires complete response shares summing to one")
+    directory.mkdir(parents=True, exist_ok=True)
+    style = {
+        "font.family": "DejaVu Sans",
+        "font.size": 8,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "svg.hashsalt": "re1-variance-shares",
+    }
+    paths = []
+    with plt.rc_context(style):
+        fig, ax = plt.subplots(figsize=(4.0, 4.2))
+        fig.subplots_adjust(left=0.31, right=0.94, top=0.81, bottom=0.43)
+        left = np.zeros(len(shares))
+        for component, label, color in (
+            ("cell_type", "Cell line", "#0072B2"),
+            ("enhancer", "Enhancer", "#D55E00"),
+            (LEFTOVER, "Remainder: interaction + noise", "#B7B7B7"),
+        ):
+            widths = shares[component].to_numpy() * 100
+            ax.barh(range(len(shares)), widths, left=left, height=0.65, color=color, label=label)
+            # Small segments remain visible without squeezing unreadable numbers into them.
+            for row, (start, width) in enumerate(zip(left, widths, strict=True)):
+                if width >= 15:
+                    ax.text(
+                        start + width / 2, row, f"{width:.2f}%", ha="center", va="center",
+                        color="#222222" if component == LEFTOVER else "white", fontsize=8,
+                    )
+            left += widths
+        ax.set_yticks(range(len(shares)), [
+            "ON\nmixed references", "Dynamic range\nmixed references",
+            "ON\nscrambled only", "Dynamic range\nscrambled only",
+        ])
+        ax.invert_yaxis()
+        ax.set_xlim(0, 100)
+        ax.set_xticks([0, 25, 50, 75, 100])
+        ax.set_xlabel("Share of total sum of squares\n(%)")
+        ax.tick_params(axis="y", length=0)
+        ax.spines["left"].set_visible(False)
+        fig.suptitle("Cell-line and enhancer shares", y=0.97, fontsize=10)
+        fig.text(
+            0.05, 0.90, "Four cell lines × five enhancers; 20 medians per response", fontsize=8,
+        )
+        fig.legend(
+            loc="lower center", bbox_to_anchor=(0.52, 0.16), frameon=False,
+            ncol=1, fontsize=8,
+        )
+        fig.text(
+            0.05, 0.035,
+            "One median per context: interaction and noise cannot\n"
+            "be separated. Mixed references include NegCtrl fallback.\n"
+            "Descriptive decomposition; no interaction significance test.",
+            fontsize=8, linespacing=1.5,
+        )
+        for ext in ("png", "pdf", "svg"):
+            path = directory / f"variance_shares.{ext}"
+            # Match the gain figures' deterministic exports, without embedded timestamps.
+            metadata = (
+                {"CreationDate": None, "ModDate": None}
+                if ext == "pdf"
+                else ({"Date": None} if ext == "svg" else {})
+            )
+            fig.savefig(path, dpi=300, facecolor="white", metadata=metadata)
+            paths.append(path)
+        plt.close(fig)
+    return paths
+
+
 def publish(table, path=OUT):
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="variance-split-", dir=path.parent) as tmp:
@@ -474,6 +553,7 @@ def main():
         pieces.append(fallback)
     table = pd.concat(pieces, ignore_index=True)
     publish(table)
+    draw(table, config.FIGURES_DIR)
     for outcome in OUTCOMES:
         rows = medians[medians.outcome.eq(outcome)]
         share = dict(zip(rows.component, rows.share, strict=True))

@@ -43,6 +43,7 @@ def load_evidence() -> tuple[pd.DataFrame, pd.DataFrame]:
     Raises:
         ValueError: Archives, schemas, interval definitions, or cell tables disagree.
     """
+    # A successful download may be an HTML challenge rather than the supplement.
     if not zipfile.is_zipfile(TABLE_S2):
         raise ValueError("Table S2 response is not a ZIP; check for an HTML challenge")
     with zipfile.ZipFile(TABLE_S2) as archive:
@@ -58,6 +59,7 @@ def load_evidence() -> tuple[pd.DataFrame, pd.DataFrame]:
     summaries = []
     with tarfile.open(GEO_ARCHIVE) as archive:
         members = sorted(member for member in archive.getnames() if "counts_WGREST_" in member)
+        # Require all four cell tables so assembly evidence is not based on an incomplete archive.
         if len(members) != 4:
             raise ValueError(f"Expected four WGREST tables; observed {len(members)}")
         for member in members:
@@ -69,6 +71,7 @@ def load_evidence() -> tuple[pd.DataFrame, pd.DataFrame]:
             intervals = subset.drop_duplicates().sort_values("silencer").reset_index(drop=True)
             if intervals["silencer"].duplicated().any() or intervals.isna().any().any():
                 raise ValueError(f"Ambiguous or missing interval metadata in {member}")
+            # The native coordinates are tested as half-open intervals: end minus start is 200 bp.
             if not (intervals["end"] - intervals["start"]).eq(200).all():
                 invalid = intervals.loc[(intervals["end"] - intervals["start"]).ne(200)]
                 raise ValueError(
@@ -78,10 +81,13 @@ def load_evidence() -> tuple[pd.DataFrame, pd.DataFrame]:
             if reference is None:
                 reference = intervals
             else:
+                # Coordinate metadata should agree across cells even though activities differ by
+                # context.
                 pd.testing.assert_frame_equal(reference, intervals)
             summaries.append(
                 {"file": member, "elements": len(intervals), "coordinates_identical": True}
             )
+    # Unmatched sequence names remain visible; guessing them could create false assembly support.
     joined = reference.merge(
         oligos, left_on="silencer", right_on="oligo_name", how="left", validate="one_to_one"
     )
@@ -101,6 +107,7 @@ def select_samples(elements: pd.DataFrame) -> pd.DataFrame:
         Deterministic sample chosen by chromosome and ascending interval position,
         before inspecting either reference assembly or any expression measurement.
     """
+    # Selection uses available sequence and position, not motif strength or repression.
     available = elements.loc[elements["sequence"].notna()].copy()
     return (
         available.sort_values(["project", "chromosome", "start", "silencer"])
@@ -120,6 +127,7 @@ def exact_orientation(expected: str, reference: str) -> str:
         '+', '-', 'both' for a palindrome, or 'none' for no exact full-length match.
     """
     expected, reference = expected.upper(), reference.upper()
+    # Test both oligo orientations without allowing mismatches or realignment.
     forward = expected == reference
     reverse = expected == str(Seq(reference).reverse_complement())
     return "both" if forward and reverse else "+" if forward else "-" if reverse else "none"
@@ -144,6 +152,7 @@ def compare_sample(row: pd.Series, assembly: str, *, fetch: bool) -> dict[str, o
     start, end = int(row["start"]), int(row["end"])
     if start < 1:
         raise ValueError("Cannot request a left diagnostic flank before coordinate zero")
+    # Request one extra base on each side to diagnose off-by-one origins without moving the site.
     url = (
         f"https://api.genome.ucsc.edu/getData/sequence?genome={assembly};chrom={chrom};"
         f"start={start - 1};end={end + 1}"
@@ -155,6 +164,7 @@ def compare_sample(row: pd.Series, assembly: str, *, fetch: bool) -> dict[str, o
     download_small_file(url, path, fetch=fetch, max_bytes=20_000)
     payload = json.loads(path.read_text())
     expected_metadata = {"genome": assembly, "chrom": chrom, "start": start - 1, "end": end + 1}
+    # Verify returned coordinates, since plausible DNA alone cannot identify its source.
     for key, expected in expected_metadata.items():
         if payload.get(key) != expected:
             raise ValueError(
@@ -214,6 +224,7 @@ def write_report(
             for column in ["exact_orientation", "minus_one_orientation", "plus_one_orientation"]
         ]
         rows.append(f"| {assembly} | {len(group)} | {counts[0]} | {counts[1]} | {counts[2]} |")
+    # Declare an assembly only when it uniquely matches every tested original-coordinate oligo.
     winners = [
         assembly
         for assembly, group in comparisons.groupby("assembly")
@@ -241,6 +252,7 @@ def write_report(
     ]
     for project, group in elements.groupby("project"):
         count = int(group["sequence"].notna().sum())
+        # These are source-study population counts, distinct from the sequence-matched subset.
         expected = 8436 if project == "motif" else 4430
         rows.append(f"| {project} | {len(group)} | {expected} | {count} | {len(group) - count} |")
     lengths = elements.loc[elements["sequence"].notna(), "sequence"].str.len().value_counts()
@@ -323,6 +335,7 @@ def main() -> None:
     complete_matches = comparisons.groupby("assembly")["exact_orientation"].agg(
         lambda states: states.ne("none").all()
     )
+    # An ambiguous assembly comparison must stop rather than choose the better-looking candidate.
     if complete_matches.sum() != 1:
         raise SystemExit("Assembly unresolved: review the written evidence report")
 

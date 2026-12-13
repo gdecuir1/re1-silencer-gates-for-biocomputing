@@ -24,8 +24,11 @@ from src.downloads import local_md5
 from src.lift import lift_intervals, run_tool
 from src.pilot import parse_sizes
 
+# These fixed anchor lengths test mapping geometry without optimizing motif scores.
 FLANK_SWEEP = (500, 1000, 2000)
+# The 10 kb span guard limits regional searches; it is not a biological loss threshold.
 MAX_GAP_BP = 10_000
+# The 101 bp comparator keeps search length fixed when rescued gaps differ in size.
 WINDOW_BP = 101
 # An operational span guard, not a biological deletion cutoff.
 STATE_MAP = {
@@ -60,6 +63,7 @@ def absent_elements(sidecar: pd.DataFrame, source: pd.DataFrame, assembly: str) 
         raise ValueError("Sidecar source_build differs from the working assembly")
     if not source.working_build.eq(config.GENOME_BUILD).all():
         raise ValueError("Use verified working-build source elements")
+    # Rescue only the neither-track-lifted cohort, without relabeling earlier measurements.
     ids = set(sidecar.loc[sidecar.call.eq("ABSENT"), "element_id"])
     result = source.loc[source.element_id.isin(ids)].copy()
     if not ids or set(result.element_id) != ids:
@@ -84,10 +88,13 @@ def build_flanks(
         raise ValueError("Flank must be a positive integer")
     left, right, excluded = [], [], set()
     for row in elements.sort_values("element_id").itertuples(index=False):
+        # Reject clipped anchors so all tested flanks have their promised coverage denominator.
         if row.chrom not in sizes or row.start < flank or row.end + flank > sizes[row.chrom]:
             excluded.add(row.element_id)
             continue
+        # Use genomic plus orientation so target strand describes chain direction, not oligo strand.
         base = dict(element_id=row.element_id, chrom=row.chrom, strand="+")
+        # Half-open flanks touch the element boundaries but contain none of its bases.
         left.append(base | dict(start=row.start - flank, end=row.start))
         right.append(base | dict(start=row.end, end=row.end + flank))
     columns = ["element_id", "chrom", "start", "end", "strand"]
@@ -127,10 +134,12 @@ def anchor_gap(
     elif left["strand"] != right["strand"] or left["strand"] not in {"+", "-"}:
         reason = "different_target_orientations"
     else:
+        # Reverse mappings swap genomic order; retain the source labels while testing geometry.
         low, high = (left, right) if left["strand"] == "+" else (right, left)
         if low["start"] >= high["start"] or low["end"] > high["end"]:
             reason = "order_not_preserved"
         else:
+            # The candidate region is the gap between anchors, not the anchors themselves.
             start, end = low["end"], high["start"]
             result.update(
                 gap_chrom=left["chrom"],
@@ -172,6 +181,7 @@ def run_anchors(
         track_dir.mkdir(parents=True, exist_ok=True)
         bed = track_dir / "input.bed"
         write_bed(frame, bed)
+        # Lift each anchor at the same mapped-coverage cutoff, which is not sequence identity.
         tracks[label] = (
             lift_intervals(
                 bed,
@@ -189,6 +199,7 @@ def run_anchors(
         name = element.element_id
         lrow, rrow = (tracks[k]["mapped"].get(name) for k in ("left", "right"))
         pair = anchor_gap(lrow, rrow, target_sizes, max_gap)
+        # Source-boundary exclusions must remain distinguishable from a failed target mapping.
         if name in excluded:
             pair.update(valid_pair=False, rejection_reason="source_flank_out_of_bounds")
         row = dict(
@@ -219,6 +230,7 @@ def sweep_summary(frames: dict[int, pd.DataFrame]) -> pd.DataFrame:
     """Summarize geometry, never use motif scores to choose the flank length."""
     rows = []
     for flank, frame in sorted(frames.items()):
+        # Summarize geometry before scoring so motif hits cannot select the favored flank length.
         widths = pd.to_numeric(frame.loc[frame.valid_pair, "gap_width"])
         rows.append(
             dict(
@@ -246,9 +258,11 @@ def scan_intervals(frame: pd.DataFrame, sizes: dict[str, int], mode: str) -> pd.
     rows = []
     for row in frame.loc[frame.valid_pair].itertuples(index=False):
         start, end = int(row.gap_start), int(row.gap_end)
+        # A fixed search window exposes hits attributable only to scanning a larger region.
         if mode == "center":
             start = (start + end - WINDOW_BP) // 2
             end = start + WINDOW_BP
+        # Do not silently shorten the fixed-length comparator at chromosome boundaries.
         if not 0 <= start <= end <= sizes[row.gap_chrom]:
             raise ValueError(f"Cannot extract an unclipped {mode} window: {row.element_id}")
         rows.append(
@@ -278,6 +292,7 @@ def score_intervals(
     fails publication rather than being recoded as a loss or lack of synteny.
     """
     directory.mkdir(parents=True, exist_ok=True)
+    # A zero-length gap has no extractable DNA but still needs a result row.
     nonempty = intervals.loc[intervals.scan_bp.gt(0)]
     records, hits = {}, pd.DataFrame()
     if len(nonempty):
@@ -299,6 +314,7 @@ def score_intervals(
         if not hits.element_id.is_unique or set(hits.element_id) != set(nonempty.element_id):
             raise ValueError("FIMO must return exactly one row per extracted interval")
         hits = hits.set_index("element_id")
+    # Inclusive motif endpoints require +1 when calculating its number of bases.
     motif_width = config.MOTIF_SPAN[1] - config.MOTIF_SPAN[0] + 1
     rows = []
     for interval in intervals.to_dict("records"):
@@ -310,8 +326,10 @@ def score_intervals(
         short = interval["scan_bp"] < motif_width
         if has_hit:
             present = bool(hit.retains_motif)
+            # Use the fixed 20.86 m-value, independently of FIMO p-value filtering.
             if present != (float(hit.score) >= config.M_VALUE):
                 raise ValueError("Scorer threshold differs from the configured m-value")
+            # Unknown bases could conceal a motif, so a negative scan is not interpretable here.
             if not present and ambiguous:
                 raise ValueError(f"Unscorable negative with ambiguous DNA: {name}")
         elif short:
@@ -328,6 +346,8 @@ def score_intervals(
             fimo_start=int(hit.start) if has_hit else None,
             fimo_stop=int(hit.stop) if has_hit else None,
             fimo_strand=hit.strand if has_hit else "",
+            # Convert one-based inclusive FIMO hits back to zero-based half-open genomic
+            # coordinates.
             hit_start=interval["start"] + int(hit.start) - 1 if has_hit else None,
             hit_end=interval["start"] + int(hit.stop) if has_hit else None,
         )
@@ -370,6 +390,7 @@ def resolve(frame: pd.DataFrame, scans: dict[str, pd.DataFrame], expected: int) 
             else "REGION_BELOW_THRESHOLD"
             for valid, call in zip(result.valid_pair, status, strict=True)
         ]
+        # Regional motif evidence remains unscorable for exact-site retention classification.
         result[f"{mode}_ortholog_state"] = result[f"{mode}_resolution"].map(STATE_MAP)
         assert len(result) == expected and result.element_id.is_unique
         assert (
@@ -381,6 +402,7 @@ def resolve(frame: pd.DataFrame, scans: dict[str, pd.DataFrame], expected: int) 
             .eq(OrthologState.FAILED_LIFT)
             .all()
         )
+    # Disagreement marks dependence on scan length rather than certified motif correspondence.
     result["search_space_sensitive"] = result.whole_resolution.ne(result.center_resolution)
     return result.sort_values("element_id", kind="stable").reset_index(drop=True)
 
@@ -644,6 +666,7 @@ def main() -> None:
         for row in md5_path.read_text().splitlines()
         if row.strip()
     }
+    # Verify the target assembly itself before trusting any extracted regional sequence.
     if published.get(f"{args.assembly}.2bit") != fingerprints[str(args.genome)]:
         raise ValueError("Genome does not match the target assembly publisher MD5")
     if parse_sizes(run_command(["twoBitInfo", str(args.genome), "stdout"])) != target_sizes:
@@ -652,6 +675,7 @@ def main() -> None:
     require_columns(
         baseline, ["element_id", "call", "motif_status", "score", "window_start", "window_end"]
     )
+    # Rescue and original scoring must describe the same pilot generation.
     if not baseline.element_id.is_unique or set(baseline.element_id) != set(sidecar.element_id):
         raise ValueError("Baseline IDs differ from the sidecar")
     if (
@@ -692,6 +716,7 @@ def main() -> None:
         )
     summary = sweep_summary(frames)
     print(summary.to_string(index=False), flush=True)
+    # Use the requested flank length, never whichever sweep yields the most motif hits.
     selected = frames[args.flank_bp]
     scans = {
         mode: score_intervals(
@@ -714,6 +739,7 @@ def main() -> None:
         prefix,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
+    # Keep final tables unchanged until geometry, scoring, and report generation succeed.
     with TemporaryDirectory(prefix=".rescue-publish-", dir=prefix.parent) as temporary:
         staged = []
         for suffix, frame in [(f"flank{f}", x) for f, x in frames.items()] + [

@@ -74,6 +74,7 @@ gate-metrics:
 
 # Cell line vs enhancer on the 20 operating-region medians.
 # One observation per context, so interaction and residual stay one bucket.
+# Writes results/tables/variance_shares.csv and results/figures/variance_shares.{png,pdf,svg}.
 variance-split:
 	$(PYTHON) -m src.variance_split
 

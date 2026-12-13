@@ -40,10 +40,13 @@ import matplotlib.pyplot as plt
 
 POPULATIONS = ("motif", "NegCtrl", "scrambled", "scrambled,SNP")
 # Descriptive screening cutoffs specified before inspecting these paired results.
+# One log2 unit sets an explicit expression/range screen; neither cutoff is learned here.
 MIN_ON = 1.0
 MIN_DYNAMIC_RANGE = 1.0
+# The fixed resample count and seed make the control-median SE reproducible.
 BOOTSTRAPS = 2000
 BOOTSTRAP_SEED = 1729
+# This limits report display and overlap checks, not which rows receive metrics.
 TOP_N = 25
 REPORT = config.TABLES_DIR / "gate_metrics.md"
 MANIFEST = config.PROCESSED_DIR / "gate_metrics_manifest.json"
@@ -65,16 +68,19 @@ def pair_catalog(source, oligos):
         raise ValueError("Unexpected published Ref/Scr identifier convention")
     if {x.removesuffix("_Scr") + "_Ref" for x in scr_ids} - set(native):
         raise ValueError("Scrambled construct has no exact native counterpart")
+    # Published oligo aliases independently check the ID pairing against actual sequence edits.
     aliases = {}
     for r in oligos[oligos.library.eq("WG_REST")].itertuples():
         tokens = r.oligo_name[1:-1].split(";") if r.oligo_name.startswith("(") else [r.oligo_name]
         for token in tokens:
             aliases.setdefault(token, []).append(r.sequence.upper())
     rows, cores = [], {}
+    # The motif offsets are zero-based inclusive; Python slices need right + 1 to keep base 110.
     left, right = config.MOTIF_SPAN
     if (left, right) != (90, 110):
         raise ValueError("Gate pairing requires the validated canonical core")
     for element in native:
+        # Match the designed partner by exact ID, not by a nearby genomic coordinate.
         candidate = element.removesuffix("_Ref") + "_Scr"
         exists = candidate in scr_ids
         row = dict(
@@ -104,6 +110,8 @@ def pair_catalog(source, oligos):
                 changed_bases=sum(x != y for x, y in zip(a, b, strict=True)),
                 edited_adjacent_base=a[right + 1] != b[right + 1],
             )
+            # Score only the validated canonical core, even when the library also edited its
+            # adjacent base.
             cores[candidate] = b[left : right + 1]
         rows.append(row)
     return pd.DataFrame(rows), cores
@@ -120,11 +128,14 @@ def control_baselines(source):
     for (cell, enhancer), g in source[source.population.eq("NegCtrl")].groupby(
         ["cell_type", "enhancer"], sort=True
     ):
+        # Keep the cell/enhancer baseline separate; averaging enhancers would erase their ON states.
         values = np.sort(g.raw_activity.dropna().to_numpy())
         median = np.median(values) if len(values) else np.nan
         se = np.nan
         if len(values) > 1:
             token = f"{BOOTSTRAP_SEED}:{cell}:{enhancer}".encode()
+            # A context-specific seed keeps bootstrap draws stable if context iteration order
+            # changes.
             seed = int.from_bytes(hashlib.sha256(token).digest()[:8], "big")
             rng = np.random.default_rng(seed)
             draws = rng.choice(values, size=(BOOTSTRAPS, len(values)), replace=True)
@@ -150,6 +161,7 @@ def assemble(source, catalog, baseline, scores):
             raise ValueError(f"Nonfinite {column}")
     if source.lfcSE.dropna().lt(0).any():
         raise ValueError("Negative source standard error")
+    # Canonical source keys define the output rows, including rows whose activities are missing.
     canonical = source[source.population.eq("motif")].copy()
     result = canonical.rename(
         columns={"raw_activity": "off_activity", "lfcSE": "off_se", "padj": "off_padj"}
@@ -167,6 +179,7 @@ def assemble(source, catalog, baseline, scores):
             "source_construct_id": "scrambled_construct_id",
         }
     )
+    # ON must match both cell and enhancer, not just the underlying sequence ID.
     result = result.merge(
         scrambled,
         on=["scrambled_id", "cell_type", "enhancer"],
@@ -175,6 +188,7 @@ def assemble(source, catalog, baseline, scores):
         indicator="scrambled_join",
     )
     result = result.merge(baseline, on=["cell_type", "enhancer"], how="left", validate="m:1")
+    # A missing designed partner measurement stays missing; it must not become a control fallback.
     result["reference_type"] = np.where(result.has_designed_partner, "scrambled", "NegCtrl")
     result["reference_reason"] = np.select(
         [
@@ -191,11 +205,13 @@ def assemble(source, catalog, baseline, scores):
     result["on_se"] = result.scrambled_se.where(
         result.has_designed_partner, result.negctrl_median_se
     )
+    # A fitted construct SE and a bootstrap median SE measure different kinds of uncertainty.
     result["on_uncertainty_basis"] = np.where(
         result.has_designed_partner, "published_lfcSE", "bootstrap_NegCtrl_median_SE"
     )
     result["dynamic_range"] = metrics.dynamic_range(result.on_activity, result.off_activity)
     result["leakiness"] = metrics.off_state_leakiness(result.off_activity, result.on_activity)
+    # RMS standard errors standardize uncertainty; they are not replicate SDs or a paired test.
     result["pooled_se"] = np.sqrt((result.on_se.pow(2) + result.off_se.pow(2)) / 2)
     on = pd.DataFrame({"activity": result.on_activity, "standard_error": result.on_se})
     off = pd.DataFrame({"activity": result.off_activity, "standard_error": result.off_se})
@@ -220,6 +236,7 @@ def assemble(source, catalog, baseline, scores):
         how="left",
         validate="m:1",
     )
+    # 20.86 is the validated FIMO m-value; padj does not determine this score threshold.
     result["above_m_value"] = result.fimo_score.ge(config.M_VALUE)
     for field in (
         "on_activity",
@@ -231,6 +248,7 @@ def assemble(source, catalog, baseline, scores):
         "separation",
     ):
         result[f"missing_{field}"] = result[field].isna()
+    # Check exact source keys as well as row counts to catch accidental join multiplication.
     assert_source_rows(canonical, result)
     return result.sort_values(KEY, kind="stable").reset_index(drop=True)
 
@@ -246,6 +264,8 @@ def coverage_table(frame):
                 enhancer=enhancer,
                 canonical_rows=len(g),
                 designed_scrambled=int(scr.sum()),
+                # A designed partner, a present source row and a measured pair are distinct coverage
+                # events.
                 partner_context_present=int(g.scrambled_join.eq("both").sum()),
                 scrambled_on_measured=int((scr & g.on_activity.notna()).sum()),
                 scrambled_both_measured=int((scr & g.dynamic_range.notna()).sum()),
@@ -271,6 +291,7 @@ def operating_regions(frame):
     rows, strata = [], []
     for (cell, enhancer), g in frame.groupby(["cell_type", "enhancer"], sort=True):
         high = g[g.above_m_value]
+        # Compare context ON and range medians on the same above-threshold, complete pairs.
         paired = high.dropna(subset=["on_activity", "off_activity"])
         row = dict(
             cell_type=cell,
@@ -283,6 +304,7 @@ def operating_regions(frame):
             median_dynamic_range=paired.dynamic_range.median(),
             n_separation=int(paired.separation.notna().sum()),
         )
+        # Keep reference-specific medians visible because fallback ON is shared within a context.
         for reference in ("scrambled", "NegCtrl"):
             subset = paired[paired.reference_type.eq(reference)]
             row[f"n_{reference}"] = len(subset)
@@ -300,6 +322,7 @@ def operating_regions(frame):
             )
         rows.append(row)
     regions = pd.DataFrame(rows)
+    # Strong repression alone is insufficient: the ON state must also be expressed.
     regions["usable"] = regions.median_on.ge(MIN_ON) & regions.median_dynamic_range.ge(
         MIN_DYNAMIC_RANGE
     )
@@ -343,6 +366,8 @@ def rank_pairs(frame, regions):
                 if reference == "all_explicit_references"
                 else group[group.reference_type.eq(reference)]
             )
+            # Use a common measured set as well as full eligible sets when comparing metric
+            # rankings.
             common = subset.dropna(subset=["separation"])
             dr = set(
                 subset.sort_values(["dynamic_range", "element_id"], ascending=[False, True])
@@ -360,6 +385,8 @@ def rank_pairs(frame, regions):
                 .head(TOP_N)
                 .element_id
             )
+            # Small contexts may have fewer than 25 candidates; use their actual available list
+            # sizes.
             denominator = min(len(dr), len(sep))
             rho = (
                 float(spearmanr(common.dynamic_range, common.separation).statistic)
@@ -399,6 +426,7 @@ def rank_pairs(frame, regions):
     return ranked, pd.DataFrame(columns=["cell_type", "enhancer", "reference_type", "agreement"])
 
 
+# The cutoff grid describes screen sensitivity; it does not select new production thresholds.
 def sensitivity(regions):
     rows = []
     for on in (0.0, 0.5, 1.0, 1.5, 2.0):
@@ -434,6 +462,7 @@ def operating_figure(regions, directory):
     ymin = min(-0.4, regions.median_dynamic_range.min() - 0.6)
     ymax = max(2.0, regions.median_dynamic_range.max() + 0.7)
     ax.set(xlim=(xmin, xmax), ylim=(ymin, ymax))
+    # Shade only where both screening conditions hold; the axes retain log2 activity units.
     ax.fill_between([MIN_ON, xmax], MIN_DYNAMIC_RANGE, ymax, color="#e3f2e5", zorder=0)
     ax.axvline(MIN_ON, color="#555555", linestyle="--", linewidth=1)
     ax.axhline(MIN_DYNAMIC_RANGE, color="#555555", linestyle="--", linewidth=1)
@@ -495,6 +524,7 @@ def operating_figure(regions, directory):
     fig.text(0.09, 0.025, "\n".join(textwrap.wrap("Usable contexts: " + usable, 120)), fontsize=9)
     fig.subplots_adjust(left=0.10, right=0.97, bottom=0.17, top=0.87)
     # Deterministic vertical label repulsion in display coordinates.
+    # This bounded layout adjustment moves labels, never the measured points.
     for _ in range(60):
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
@@ -550,6 +580,7 @@ def render(
     """Report actual counts, reference choices, criteria and uncertainty semantics."""
     n = len(catalog)
     n_scr = int(catalog.has_designed_partner.sum())
+    # Report measured coverage separately from whether a scrambled construct was designed.
     observed_any = frame[
         frame.reference_type.eq("scrambled") & frame.dynamic_range.notna()
     ].element_id.nunique()
@@ -818,6 +849,7 @@ def main():
         and gate.get("sign") == "PASS"
     ):
         raise ValueError("Gate analysis requires passed scoring/sign and authorization")
+    # Reject threshold drift instead of silently mixing the dataset with a different score rule.
     if config.M_VALUE != 20.86 or gate.get("threshold") != config.M_VALUE:
         raise ValueError("Threshold changed from the validated value")
     dataset_path = config.PROCESSED_DIR / "analysis_dataset.csv"
@@ -841,6 +873,7 @@ def main():
     with zipfile.ZipFile(TABLE_S2) as archive:
         oligos = pd.read_csv(archive.open(TABLE_S2_MEMBER), sep="\t")
     catalog, cores = pair_catalog(source, oligos)
+    # Verify scrambled cores score below threshold before treating their activities as ON states.
     with TemporaryDirectory(prefix="gate-scrambled-") as tmp:
         path = Path(tmp) / "cores.fa"
         write_fasta(cores, path)
@@ -872,6 +905,8 @@ def main():
     if len(regions) != 20:
         raise AssertionError("Expected the full 20-context operating table")
     ranked, agreement = rank_pairs(frame, regions)
+    # Recompute ranks within reference type so shared-control effects do not compete with matched
+    # pairs.
     primary = cross_context.reference_rankings(ranked, "scrambled")
     fallback = cross_context.reference_rankings(ranked, "NegCtrl")
     ranked = pd.concat([primary, fallback], ignore_index=True).sort_values(
@@ -881,6 +916,7 @@ def main():
         regions.loc[regions.usable, ["cell_type", "enhancer"]].itertuples(index=False, name=None)
     ) != set(cross_context.CONTEXTS):
         raise ValueError("Passing contexts changed; review the specified cross-context scope")
+    # Use the frozen five-context scope; missingness stays in its own candidate audit.
     candidates, candidate_audit, candidate_coverage, denominators, cross_summary = (
         cross_context.analyze(frame)
     )
@@ -934,6 +970,7 @@ def main():
         config.TABLES_DIR / "gate_metrics_rank_agreement.csv": agreement,
         config.TABLES_DIR / "gate_metrics_sensitivity.csv": cutoffs,
     }
+    # Finish all tables and figures in staging before replacing existing outputs.
     with TemporaryDirectory(prefix="gate-publish-", dir=config.PROCESSED_DIR) as tmp:
         staging = Path(tmp)
         destinations = {}
