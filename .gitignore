@@ -69,3 +69,5 @@ Thumbs.db
 # ---- Secrets ----
 .env
 *.key
+
+.mplconfig/*

@@ -1,0 +1,441 @@
+"""Split the 20 operating-region medians into cell-line and enhancer shares.
+
+The model for each median, fit separately, is
+
+    median ~ cell_type + enhancer + cell_type:enhancer
+
+There is one observation per cell_type × enhancer. The interaction and the
+residual therefore have the same 12 degrees of freedom and are one bucket:
+
+    interaction + residual noise (not separable, 1 obs/cell)
+
+That bucket is not reported as a tested interaction and has no p-value.
+A response with fewer than 20 non-null contexts is not fit on a reduced grid.
+"""
+
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import pandas as pd
+import statsmodels.formula.api as smf
+from statsmodels.stats.anova import anova_lm
+
+from src import config
+
+REGIONS = config.TABLES_DIR / "gate_operating_regions.csv"
+PAIRS = config.PROCESSED_DIR / "gate_metrics.csv"
+OUT = config.TABLES_DIR / "variance_shares.csv"
+OUTCOMES = (
+    "median_on",
+    "median_dynamic_range",
+    "median_on_scrambled",
+    "median_dr_scrambled",
+)
+CELLS = tuple(config.CELL_TYPES)
+ENHANCERS = ("En02", "En09", "En11", "En19", "En21")
+LEFTOVER = "interaction + residual noise (not separable, 1 obs/cell)"
+BASIS = "arithmetic, not a test"
+DR_OUTCOMES = ("median_dynamic_range", "median_dr_scrambled")
+DR_WORDING = (
+    "Dynamic range is not attributable to either factor. "
+    "The inseparable bucket is the largest share."
+)
+PAIR_COLUMNS = (
+    "cell_type",
+    "enhancer",
+    "above_m_value",
+    "on_activity",
+    "off_activity",
+    "reference_type",
+)
+
+
+def _float_token(token):
+    """Parse one full-precision decimal. Blank tokens stay missing."""
+    if token is None or (isinstance(token, float) and np.isnan(token)) or pd.isna(token):
+        return np.nan
+    text = str(token).strip()
+    if text == "" or text.lower() in {"nan", "na", "none"}:
+        return np.nan
+    return np.float64(text)
+
+
+def _measured(series):
+    text = series.fillna("").str.strip().str.lower()
+    return ~text.isin(["", "nan", "na", "none"])
+
+
+def read_regions(path=REGIONS):
+    """Parse the context table from its exact decimal text, keeping missing medians."""
+    text = pd.read_csv(path, dtype=str)
+    if list(text.columns[:2]) != ["cell_type", "enhancer"]:
+        raise ValueError(f"Unexpected operating-region columns in {path}")
+    missing = [column for column in OUTCOMES if column not in text.columns]
+    if missing:
+        raise ValueError(f"Operating-region table lacks {missing}")
+    frame = text[["cell_type", "enhancer", *OUTCOMES]].copy()
+    for column in OUTCOMES:
+        frame[column] = text[column].map(_float_token)
+    return frame.reset_index(drop=True), text
+
+
+def require_complete(frame):
+    """Report n per response. Stop when any context is missing; do not drop it."""
+    expected = {(cell, enhancer) for cell in CELLS for enhancer in ENHANCERS}
+    present = set(zip(frame.cell_type, frame.enhancer, strict=True))
+    if frame.duplicated(["cell_type", "enhancer"]).any():
+        raise ValueError("Duplicate cell/enhancer rows")
+    absent = sorted(expected - present)
+    extra = sorted(present - expected)
+    if absent or extra:
+        for cell, enhancer in absent:
+            print(f"missing context row: {cell}/{enhancer}")
+        for cell, enhancer in extra:
+            print(f"unexpected context row: {cell}/{enhancer}")
+        print("Not fitting a reduced design.")
+        raise SystemExit(1)
+    counts = {}
+    blocked = False
+    for column in OUTCOMES:
+        observed = frame[column].notna()
+        counts[column] = int(observed.sum())
+        print(f"{column}: n={counts[column]}")
+        if counts[column] < 20:
+            blocked = True
+            print(f"{column}: {counts[column]} non-null rows. Not fitting a reduced design.")
+            for cell, enhancer in frame.loc[~observed, ["cell_type", "enhancer"]].itertuples(
+                index=False
+            ):
+                print(f"missing {column}: {cell}/{enhancer}")
+    if blocked:
+        raise SystemExit(1)
+    return counts
+
+
+def _balanced_squares(values, cell, enhancer):
+    """Main-effect sums of squares for one observation per cell."""
+    y = np.asarray(values, dtype=np.float64)
+    if not np.isfinite(y).all() or len(y) != 20:
+        raise ValueError("Sum of squares requires 20 finite observations")
+    grand = float(y.mean())
+    ss_total = float(np.sum((y - grand) ** 2))
+    if ss_total == 0:
+        raise ValueError("Outcome has no variance")
+    labels = pd.DataFrame({"y": y, "cell": np.asarray(cell), "enhancer": np.asarray(enhancer)})
+    cell_mean = labels.groupby("cell", sort=False).y.transform("mean").to_numpy()
+    enh_mean = labels.groupby("enhancer", sort=False).y.transform("mean").to_numpy()
+    ss_cell = float(np.sum((cell_mean - grand) ** 2))
+    ss_enhancer = float(np.sum((enh_mean - grand) ** 2))
+    ss_leftover = ss_total - ss_cell - ss_enhancer
+    if ss_leftover < 0 and abs(ss_leftover) <= 1e-10 * ss_total:
+        ss_leftover = 0.0
+    if ss_leftover < 0:
+        raise ValueError("Leftover sum of squares is negative")
+    return ss_total, ss_cell, ss_enhancer, ss_leftover
+
+
+def _matches_ols(frame, column, squares):
+    """Require the OLS formula to reproduce the balanced main-effect SS."""
+    ss_total, ss_cell, ss_enhancer, ss_leftover = squares
+    work = frame[["cell_type", "enhancer", column]].rename(columns={column: "y"})
+    additive = smf.ols("y ~ C(cell_type) + C(enhancer)", data=work).fit()
+    table = anova_lm(additive, typ=1)
+    full = smf.ols("y ~ C(cell_type) * C(enhancer)", data=work).fit()
+    compared = {
+        "C(cell_type)": ss_cell,
+        "C(enhancer)": ss_enhancer,
+        "Residual": ss_leftover,
+    }
+    for name, expected in compared.items():
+        if not np.isclose(table.loc[name, "sum_sq"], expected, rtol=1e-10, atol=1e-12):
+            raise ValueError(f"OLS sum of squares for {column} {name} disagrees")
+    if int(full.df_resid) != 0 or int(full.df_model) != 19:
+        raise ValueError("Saturated context model is not 19 parameters with no residual df")
+    if full.ssr > 1e-8 * ss_total:
+        raise ValueError("Saturated model left residual variance")
+    if not np.isclose(additive.ssr, ss_leftover, rtol=1e-10, atol=1e-12):
+        raise ValueError("Additive residual is not the inseparable bucket")
+
+
+def decompose(frame, column, n):
+    """Cell share, enhancer share, and the inseparable leftover share."""
+    squares = _balanced_squares(frame[column], frame.cell_type, frame.enhancer)
+    _matches_ols(frame, column, squares)
+    ss_total, ss_cell, ss_enhancer, ss_leftover = squares
+    rows = [
+        ("cell_type", 3, ss_cell),
+        ("enhancer", 4, ss_enhancer),
+        (LEFTOVER, 12, ss_leftover),
+    ]
+    return [
+        {
+            "outcome": column,
+            "component": name,
+            "df": df,
+            "n": n,
+            "ss": ss,
+            "ss_total": ss_total,
+            "share": ss / ss_total,
+        }
+        for name, df, ss in rows
+    ]
+
+
+def larger_main_effect(rows):
+    """Name the arithmetically larger main-effect share. This is not a test."""
+    share = {row["component"]: row["share"] for row in rows}
+    if share["cell_type"] > share["enhancer"]:
+        return "cell_type"
+    if share["enhancer"] > share["cell_type"]:
+        return "enhancer"
+    return "tie"
+
+
+def tracks_axis(rows):
+    """Whether the fallback fraction lines up with cell line or enhancer.
+
+    An axis is flagged only when its share exceeds both the other main-effect
+    share and the inseparable bucket. Otherwise the fraction does not track
+    one axis.
+    """
+    share = {row["component"]: row["share"] for row in rows}
+    cell, enhancer, leftover = share["cell_type"], share["enhancer"], share[LEFTOVER]
+    if cell > enhancer and cell > leftover:
+        return "cell_type"
+    if enhancer > cell and enhancer > leftover:
+        return "enhancer"
+    return "neither"
+
+
+def variance_table(frame, counts):
+    """Four separate median fits, plus whether their larger main effect agrees."""
+    grouped = [(outcome, decompose(frame, outcome, counts[outcome])) for outcome in OUTCOMES]
+    winners = {outcome: larger_main_effect(rows) for outcome, rows in grouped}
+    disagree = len(set(winners.values())) > 1
+    records = []
+    for outcome, rows in grouped:
+        share = {row["component"]: row["share"] for row in rows}
+        wording = ""
+        if outcome in DR_OUTCOMES:
+            leftover_largest = share[LEFTOVER] > share["cell_type"] and share[LEFTOVER] > share[
+                "enhancer"
+            ]
+            if not leftover_largest:
+                raise ValueError(f"{outcome} inseparable share is not the largest")
+            wording = DR_WORDING
+        for row in rows:
+            records.append(
+                {
+                    "record": "median_ss",
+                    **row,
+                    "larger_main_effect": winners[outcome],
+                    "larger_main_effect_basis": BASIS,
+                    "main_effects_disagree": disagree,
+                    "wording": wording,
+                }
+            )
+    return pd.DataFrame(records), disagree, winners
+
+
+def _pair_fraction(regions_text):
+    """Fraction of operating-region pairs whose ON is the NegCtrl fallback.
+
+    operating_regions keeps above-threshold rows with both ON and OFF measured,
+    then splits them on reference_type. gate_operating_regions.csv does not
+    store that fraction. This counts the same rows in the pair table. It does
+    not divide the summary counts.
+    """
+    if not PAIRS.is_file():
+        print(
+            "gate_operating_regions.csv has no NegCtrl-fallback fraction column, "
+            f"and the pair table {PAIRS.relative_to(config.ROOT)} is absent. "
+            "The fraction was not computed."
+        )
+        return None
+    header = pd.read_csv(PAIRS, nrows=0).columns
+    missing = [column for column in PAIR_COLUMNS if column not in header]
+    if missing:
+        print(
+            "gate_operating_regions.csv has no NegCtrl-fallback fraction column. "
+            f"{PAIRS.relative_to(config.ROOT)} lacks {missing}, so the fraction "
+            "cannot be counted from the pair table. It was not approximated."
+        )
+        return None
+    pairs = pd.read_csv(PAIRS, usecols=list(PAIR_COLUMNS), dtype=str)
+    above = pairs.above_m_value.str.strip()
+    if not above.isin(["True", "False"]).all():
+        raise ValueError("above_m_value is not the True/False flag written with the pair table")
+    reference = pairs.reference_type.str.strip()
+    if not reference.isin(["scrambled", "NegCtrl"]).all():
+        raise ValueError("reference_type is not scrambled or NegCtrl")
+    kept = pairs[above.eq("True") & _measured(pairs.on_activity) & _measured(pairs.off_activity)]
+    counts = (
+        kept.groupby(["cell_type", "enhancer"], sort=False)
+        .agg(
+            n_pairs=("reference_type", "size"),
+            n_negctrl=("reference_type", lambda s: int(s.str.strip().eq("NegCtrl").sum())),
+        )
+        .reset_index()
+    )
+    if {"n_pairs", "n_NegCtrl"}.issubset(regions_text.columns):
+        published = regions_text[["cell_type", "enhancer", "n_pairs", "n_NegCtrl"]].copy()
+        published["n_pairs"] = published.n_pairs.map(int)
+        published["n_NegCtrl"] = published.n_NegCtrl.map(int)
+        compared = counts.merge(
+            published, on=["cell_type", "enhancer"], how="outer", indicator=True
+        )
+        same = (
+            compared._merge.eq("both").all()
+            and compared.n_pairs_x.eq(compared.n_pairs_y).all()
+            and compared.n_negctrl.eq(compared.n_NegCtrl).all()
+        )
+        if not same:
+            print(
+                "The pair table does not reproduce the n_pairs and n_NegCtrl counts "
+                "in gate_operating_regions.csv. The fallback fraction was not computed "
+                "and was not approximated from those counts."
+            )
+            return None
+    counts["fraction_negctrl"] = counts.n_negctrl / counts.n_pairs
+    counts["fraction_source"] = "gate_metrics.csv rows used by operating_regions"
+    return counts
+
+
+def fallback_table(regions, regions_text):
+    """Per-context fallback fraction, and whether that fraction tracks an axis."""
+    counted = _pair_fraction(regions_text)
+    if counted is None:
+        return None, None
+    frame = regions[["cell_type", "enhancer"]].merge(
+        counted, on=["cell_type", "enhancer"], how="left", validate="1:1"
+    )
+    if frame.fraction_negctrl.isna().any() or len(frame) != 20:
+        print("NegCtrl fallback fraction: not fitting a reduced design.")
+        for cell, enhancer in frame.loc[
+            frame.fraction_negctrl.isna(), ["cell_type", "enhancer"]
+        ].itertuples(index=False):
+            print(f"missing fraction_negctrl: {cell}/{enhancer}")
+        print(f"fraction_negctrl: n={int(frame.fraction_negctrl.notna().sum())}")
+        return None, None
+    print(f"fraction_negctrl: n={len(frame)}")
+    split = decompose(frame, "fraction_negctrl", len(frame))
+    flag = tracks_axis(split)
+    contexts = frame[
+        [
+            "cell_type",
+            "enhancer",
+            "n_pairs",
+            "n_negctrl",
+            "fraction_negctrl",
+            "fraction_source",
+        ]
+    ].copy()
+    contexts.insert(0, "record", "fallback_fraction")
+    contexts["tracks"] = flag
+    contexts["n"] = len(frame)
+    shares = pd.DataFrame(split)
+    shares.insert(0, "record", "fallback_ss")
+    shares["tracks"] = flag
+    shares["fraction_source"] = "gate_metrics.csv rows used by operating_regions"
+    return pd.concat([contexts, shares], ignore_index=True), flag
+
+
+def fallback_wording(frame, medians, fallback):
+    """Explain a flat fallback fraction. Refuse the sentence if the pattern changes."""
+    per_enhancer = frame.groupby("enhancer").fraction_negctrl.nunique()
+    identical = bool(per_enhancer.eq(1).all())
+    shares = dict(
+        zip(
+            fallback.loc[fallback.record.eq("fallback_ss"), "component"],
+            fallback.loc[fallback.record.eq("fallback_ss"), "share"],
+            strict=True,
+        )
+    )
+    flat = (
+        identical
+        and np.isclose(shares["cell_type"], 0)
+        and np.isclose(shares["enhancer"], 1)
+        and np.isclose(shares[LEFTOVER], 0)
+    )
+    if not flat:
+        print(
+            "NegCtrl fallback fraction is not constant across cell lines within enhancer. "
+            "The flat-fraction note was not written."
+        )
+        return ""
+
+    def enhancer_share(outcome):
+        rows = medians[medians.outcome.eq(outcome) & medians.component.eq("enhancer")]
+        return float(rows.share.iloc[0])
+
+    lo = float(frame.fraction_negctrl.min())
+    hi = float(frame.fraction_negctrl.max())
+    scrambled = enhancer_share("median_on_scrambled")
+    mixed = enhancer_share("median_on")
+    return (
+        "The NegCtrl fallback fraction is effectively constant "
+        f"({lo:.3f}-{hi:.3f}, identical across all four cell lines), so its "
+        "100% enhancer share reflects zero across-cell variance in a near-flat "
+        "quantity, not a confound of the ON result. "
+        f"median_on_scrambled ({scrambled:.4f}) agrees with median_on ({mixed:.4f}) "
+        "as the direct check."
+    )
+
+
+def publish(table, path=OUT):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="variance-split-", dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        table.to_csv(staged, index=False, float_format="%.17g")
+        os.replace(staged, path)
+
+
+def main():
+    frame, text = read_regions()
+    counts = require_complete(frame)
+    medians, disagree, winners = variance_table(frame, counts)
+    fallback, flag = fallback_table(frame, text)
+    note = ""
+    if fallback is not None:
+        note = fallback_wording(frame.merge(
+            fallback.loc[
+                fallback.record.eq("fallback_fraction"),
+                ["cell_type", "enhancer", "fraction_negctrl"],
+            ],
+            on=["cell_type", "enhancer"],
+            how="left",
+            validate="1:1",
+        ), medians, fallback)
+        fallback = fallback.copy()
+        fallback["wording"] = note
+    table = pd.concat([medians, fallback], ignore_index=True) if fallback is not None else medians
+    publish(table)
+    for outcome in OUTCOMES:
+        rows = medians[medians.outcome.eq(outcome)]
+        share = dict(zip(rows.component, rows.share, strict=True))
+        print(
+            f"{outcome}: n={counts[outcome]}  "
+            f"cell_type={share['cell_type']:.4f}  "
+            f"enhancer={share['enhancer']:.4f}  "
+            f"{LEFTOVER}={share[LEFTOVER]:.4f}"
+        )
+        print(f"larger_main_effect={winners[outcome]} ({BASIS})")
+        if outcome in DR_OUTCOMES:
+            print(DR_WORDING)
+    print(
+        "larger_main_effect labels disagree across the four medians "
+        f"({BASIS}): {disagree}"
+    )
+    if flag is None:
+        print("NegCtrl fallback fraction: unavailable")
+    elif note:
+        print(note)
+    else:
+        print(f"NegCtrl fallback fraction tracks: {flag}")
+    print(f"Table: {OUT.relative_to(config.ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

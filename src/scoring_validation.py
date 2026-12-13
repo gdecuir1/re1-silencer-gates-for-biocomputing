@@ -433,9 +433,20 @@ def main():
     )
     n_chr8 = int(compared.element_id.str.startswith("REST_chr8:").sum())
     pilot_path = config.PROCESSED_DIR / "pilot_mouse_evidence/calls.csv"
-    inputs.append(pilot_path)
-    pilot_ids = pd.read_csv(pilot_path, usecols=["element_id"]).element_id
-    n_pilot = int(compared.element_id.isin(pilot_ids).sum())
+    if pilot_path.is_file():
+        inputs.append(pilot_path)
+        pilot_ids = pd.read_csv(pilot_path, usecols=["element_id"]).element_id
+        n_pilot = int(compared.element_id.isin(pilot_ids).sum())
+    else:
+        n_pilot = None
+    pilot_count = (
+        f"{n_pilot} in the current hg38 chr8 pilot"
+        if n_pilot is not None
+        else (
+            "chr8 pilot count was not computed because "
+            "pilot_mouse_evidence/calls.csv is absent"
+        )
+    )
     lines = [
         "# Motif scoring and activity-sign validation",
         "**Correctness gate: FAIL / STOP. No gate metrics were computed or authorized by this"
@@ -455,7 +466,7 @@ def main():
         f"observed {len(compared):,}/{len(compared):,} "
         f"exact matches (maximum absolute difference {compared.difference.abs().max():g}), "
         "including "
-        f"{n_chr8} native chr8 sites ({n_pilot} in the current hg38 chr8 pilot). "
+        f"{n_chr8} native chr8 sites ({pilot_count}). "
         f"{len(scores) - len(compared):,} recomputed sites "
         "have no published canonical-position "
         "hit for a direct score comparison; their scores are measured by uncensored FIMO, not"

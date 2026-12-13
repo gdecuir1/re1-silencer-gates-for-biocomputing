@@ -1,7 +1,7 @@
 PYTHON ?= python
 CONDA ?= conda
 
-.PHONY: env assembly-check lift pilot pilot-mouse pilot-orthologs pilot-fimo pilot-rescue pilot-validate scoring-validation dataset gate-metrics conservation validate-models test lint clean
+.PHONY: env assembly-check lift pilot pilot-mouse pilot-orthologs pilot-fimo pilot-rescue pilot-validate scoring-validation dataset gate-metrics variance-split conservation validate-models test lint clean
 
 # Environment and explicit input acquisition
 # Data targets below are offline; fetch commands are separate:
@@ -71,6 +71,11 @@ dataset:
 # No enhancer pooling; separate scrambled and NegCtrl references.
 gate-metrics:
 	$(PYTHON) -m src.gate_metrics
+
+# Cell line vs enhancer on the 20 operating-region medians.
+# One observation per context, so interaction and residual stay one bucket.
+variance-split:
+	$(PYTHON) -m src.variance_split
 
 # Conservation: cached features -> corrected sanity gate -> join -> endpoint previews
 # Missing or changed extraction snapshots fail; this target never re-extracts.
