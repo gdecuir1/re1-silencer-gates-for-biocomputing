@@ -3,7 +3,8 @@
 Each run1 row is one element in one enhancer. Statistics use every finite
 log2FoldChange in that cell and group. Enhancers are not averaged. The
 verdict uses the pre-specified IQR-ratio cutoff and does not depend on the
-figure.
+figure. ctrl_mean and exp_mean are summarized the same way; the run1 tables
+have no baseMean column.
 """
 
 import os
@@ -32,6 +33,7 @@ EXPECTED_UNIQUE = {"NegCtrl": 506, "scrambled": 5866}
 TARGET = "GM12878"
 CUTOFF = 0.67
 MARGIN = 0.05
+DEPTH_COLUMNS = ("ctrl_mean", "exp_mean")
 REFERENCE_TERMS = (
     "delivery",
     "transfect",
@@ -43,20 +45,24 @@ REFERENCE_TERMS = (
 
 
 def read_run1():
-    """Load ID, project, and activity from the four cached run1 tables."""
+    """Load activity and the two mean columns from the four cached run1 tables."""
     frames = []
+    usecols = ["ID", "project", "log2FoldChange", *DEPTH_COLUMNS]
     for original, cell in CELLS.items():
         path = RAW / f"RESTscreen_derived_{original}_results.run1.txt.gz"
-        table = pd.read_csv(
-            path,
-            sep="\t",
-            usecols=["ID", "project", "log2FoldChange"],
-            low_memory=False,
-        )
+        header = pd.read_csv(path, sep="\t", nrows=0).columns
+        missing = [column for column in usecols if column not in header]
+        if missing:
+            raise ValueError(
+                f"{path.name} lacks {missing}. The run1 tables have no baseMean "
+                "column; ctrl_mean and exp_mean are the depth fields."
+            )
+        table = pd.read_csv(path, sep="\t", usecols=usecols, low_memory=False)
         table["cell_type"] = cell
         frames.append(table)
     source = pd.concat(frames, ignore_index=True)
-    source["log2FoldChange"] = pd.to_numeric(source.log2FoldChange, errors="coerce")
+    for column in ("log2FoldChange", *DEPTH_COLUMNS):
+        source[column] = pd.to_numeric(source[column], errors="coerce")
     source["group"] = source.project.map(_group)
     selected = source[source.group.notna()].copy()
     if selected.ID.isna().any() or not selected.ID.str.contains("^", regex=False).all():
@@ -173,6 +179,79 @@ def verdict(ratios):
     )
 
 
+def depth_summary(frame):
+    """Median and quartiles of ctrl_mean and exp_mean for each cell and group."""
+    rows = []
+    for cell in CELL_ORDER:
+        for group in GROUPS:
+            subset = frame[frame.cell_type.eq(cell) & frame.group.eq(group)]
+            for column in DEPTH_COLUMNS:
+                measured = _measured(subset[column])
+                if measured.empty:
+                    raise ValueError(f"{cell} {group} {column} has no measured values")
+                rows.append(
+                    {
+                        "record": "depth",
+                        "cell_type": cell,
+                        "group": group,
+                        "depth_column": column,
+                        "n_measured": len(measured),
+                        "q25": float(measured.quantile(0.25)),
+                        "median": float(measured.median()),
+                        "q75": float(measured.quantile(0.75)),
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def depth_ratios(depth):
+    """GM12878 median divided by the median of the other three cell medians."""
+    rows = []
+    for column in DEPTH_COLUMNS:
+        for group in GROUPS:
+            part = depth[depth.depth_column.eq(column) & depth.group.eq(group)]
+            target = float(part.loc[part.cell_type.eq(TARGET), "median"].iloc[0])
+            others = part.loc[~part.cell_type.eq(TARGET), "median"]
+            baseline = float(others.median())
+            if not np.isfinite(baseline) or baseline == 0:
+                raise ValueError(f"{column} {group} reference median is zero or non-finite")
+            rows.append(
+                {
+                    "record": "depth_ratio",
+                    "group": group,
+                    "depth_column": column,
+                    "gm12878_median": target,
+                    "other_median": baseline,
+                    "ratio": target / baseline,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def depth_note(frame):
+    """Record whether ctrl_mean is the same distribution in every cell line."""
+    identical = True
+    for group in GROUPS:
+        samples = []
+        for cell in CELL_ORDER:
+            values = frame.loc[frame.cell_type.eq(cell) & frame.group.eq(group), "ctrl_mean"]
+            samples.append(np.sort(values.to_numpy(), kind="mergesort"))
+        same = all(
+            sample.shape == samples[0].shape
+            and np.array_equal(sample, samples[0], equal_nan=True)
+            for sample in samples[1:]
+        )
+        if not same:
+            identical = False
+            break
+    text = (
+        "ctrl_mean is identical across cell lines"
+        if identical
+        else "ctrl_mean is not identical across cell lines"
+    )
+    return pd.DataFrame([{"record": "depth_note", "note": text}]), text
+
+
 def draw(summary_source, directory):
     """One figure, three construct groups, cell line on the category axis."""
     fig, axes = plt.subplots(1, 3, figsize=(11.2, 4.6), sharey=True)
@@ -245,7 +324,12 @@ def main():
     summary = summarize(source)
     ratios = iqr_ratios(summary)
     decision = verdict(ratios)
-    table = pd.concat([summary, ratios, decision], ignore_index=True)
+    depth = depth_summary(source)
+    depth_ratio = depth_ratios(depth)
+    note, note_text = depth_note(source)
+    table = pd.concat(
+        [summary, ratios, decision, depth, depth_ratio, note], ignore_index=True
+    )
     publish(table, source)
     counts = compare_counts(summary)
     print("\n".join(counts))
@@ -272,6 +356,16 @@ def main():
         )
     label = decision.verdict.iloc[0]
     print(f"Verdict: {label} (cutoff {CUTOFF:.2f}, borderline within {MARGIN:.2f})")
+    print(note_text)
+    depth_shown = depth[
+        ["cell_type", "group", "depth_column", "n_measured", "q25", "median", "q75"]
+    ]
+    print(depth_shown.to_string(index=False, float_format=lambda value: f"{value:.4g}"))
+    for row in depth_ratio.itertuples(index=False):
+        print(
+            f"{row.depth_column} {row.group}: GM12878 median {row.gm12878_median:.4g} / "
+            f"other median {row.other_median:.4g} = {row.ratio:.4f}"
+        )
     print("\n".join(references_report()))
     print(f"Table: {OUT.relative_to(config.ROOT)}")
     print(f"Figure: {config.FIGURES_DIR.relative_to(config.ROOT)}/{FIGURE}.png")
