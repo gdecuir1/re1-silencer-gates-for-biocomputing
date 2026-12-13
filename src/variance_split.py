@@ -4,8 +4,9 @@ The model for each median, fit separately, is
 
     median ~ cell_type + enhancer + cell_type:enhancer
 
-There is one observation per cell_type × enhancer. The interaction and the
-residual therefore have the same 12 degrees of freedom and are one bucket:
+There is one observation per cell_type × enhancer. The additive model has
+12 residual degrees of freedom; the interaction model is saturated with zero
+residual degrees of freedom. Interaction and noise therefore form one bucket:
 
     interaction + residual noise (not separable, 1 obs/cell)
 
@@ -41,10 +42,6 @@ DR_OUTCOMES = ("median_dynamic_range", "median_dr_scrambled")
 CANCER_CELLS = ("HepG2", "K562", "SK-N-SH")
 FOUR_LINE = {"n": 20, "cell": 3, "enhancer": 4, "leftover": 12, "model": 19}
 CANCER_LINE = {"n": 15, "cell": 2, "enhancer": 4, "leftover": 8, "model": 14}
-DR_WORDING = (
-    "Dynamic range is not attributable to either factor. "
-    "The inseparable bucket is the largest share."
-)
 PAIR_COLUMNS = (
     "cell_type",
     "enhancer",
@@ -231,9 +228,12 @@ def variance_table(frame, counts):
             leftover_largest = share[LEFTOVER] > share["cell_type"] and share[LEFTOVER] > share[
                 "enhancer"
             ]
-            if not leftover_largest:
-                raise ValueError(f"{outcome} inseparable share is not the largest")
-            wording = DR_WORDING
+            wording = (
+                "The inseparable interaction/noise share is "
+                + ("the largest" if leftover_largest else "not the largest")
+                + ". This is an observed ordering, not a significance test; "
+                "the cell-line and enhancer shares remain separately reported."
+            )
         for row in rows:
             records.append(
                 {
@@ -485,7 +485,7 @@ def main():
         )
         print(f"larger_main_effect={winners[outcome]} ({BASIS})")
         if outcome in DR_OUTCOMES:
-            print(DR_WORDING)
+            print(rows.wording.iloc[0])
     print(
         "larger_main_effect labels disagree across the four medians "
         f"({BASIS}): {disagree}"

@@ -1,7 +1,7 @@
 PYTHON ?= python
 CONDA ?= conda
 
-.PHONY: env assembly-check lift pilot pilot-mouse pilot-orthologs pilot-fimo pilot-rescue pilot-validate scoring-validation dataset gate-metrics variance-split control-distributions conservation validate-models test lint clean
+.PHONY: env assembly-check lift pilot pilot-mouse pilot-orthologs pilot-fimo pilot-rescue pilot-validate scoring-validation dataset gate-metrics variance-split control-distributions conservation validate-models gain-by-context test lint clean
 
 # Environment and explicit input acquisition
 # Data targets below are offline; fetch commands are separate:
@@ -91,6 +91,10 @@ conservation:
 # Cached inputs only; no tuning or model selection.
 validate-models:
 	$(PYTHON) -m src.heldout_validation
+
+# Same fixed models and fold machinery across all contexts, without screen selection.
+gain-by-context:
+	$(PYTHON) -m src.conservation_gain_by_context
 
 # Remaining production stages: cofactors, broader models, variant robustness,
 # and species expansion. No placeholder target claims completion.

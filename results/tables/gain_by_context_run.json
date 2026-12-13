@@ -1,0 +1,72 @@
+{
+  "measured_runs": [
+    {
+      "child_peak_rss_bytes": 0,
+      "elapsed_seconds": 0.9489864157512784,
+      "module": "src.variance_split",
+      "peak_rss_bytes": 243777536
+    },
+    {
+      "child_peak_rss_bytes": 0,
+      "elapsed_seconds": 2.161507999524474,
+      "module": "src.control_distributions",
+      "peak_rss_bytes": 469794816
+    },
+    {
+      "child_peak_rss_bytes": 46039040,
+      "elapsed_seconds": 2.648865624330938,
+      "module": "src.conservation_gain_by_context",
+      "peak_rss_bytes": 557121536
+    }
+  ],
+  "measurement_environment": {
+    "matplotlib_cache": "external temporary directory",
+    "platform": "darwin",
+    "python": "3.11.17"
+  },
+  "measurement_method": "Fresh Python process per module, perf_counter before runpy imports through output publication; resource.getrusage RUSAGE_SELF peak RSS. macOS ru_maxrss is bytes. CD-HIT child peak RSS recorded separately; not a simultaneous process-tree memory sum. Warm local filesystem/Matplotlib cache. No resource values are estimates.",
+  "output_sizes_bytes": {
+    "results/figures/control_distributions.pdf": 38700,
+    "results/figures/control_distributions.png": 164998,
+    "results/figures/control_distributions.svg": 112778,
+    "results/figures/gain_by_context.pdf": 25596,
+    "results/figures/gain_by_context.png": 244809,
+    "results/figures/gain_by_context.svg": 100479,
+    "results/figures/gain_vs_range.pdf": 25789,
+    "results/figures/gain_vs_range.png": 166297,
+    "results/figures/gain_vs_range.svg": 79899,
+    "results/folds/gain_by_context_assignments.csv": 103660,
+    "results/folds/gain_by_context_counts.csv": 232,
+    "results/tables/control_distributions.csv": 5848,
+    "results/tables/gain_by_context.csv": 14654,
+    "results/tables/gain_by_context.md": 7368,
+    "results/tables/gain_by_context_cases.csv": 4670650,
+    "results/tables/gain_by_context_coefficients.csv": 17600,
+    "results/tables/gain_by_context_folds.csv": 10317,
+    "results/tables/gain_by_context_manifest.json": 3749,
+    "results/tables/gain_by_context_predictions.csv": 2637895,
+    "results/tables/variance_shares.csv": 15190
+  },
+  "reproducibility": {
+    "artifact_count": 14,
+    "outputs": {
+      "results/figures/gain_by_context.pdf": "aad7133f7a2c2882758e4f1ad790092ff0e38245968871eb7242b32dd039c520",
+      "results/figures/gain_by_context.png": "a09ad6049e7d1447efc6243144d2f94ffcffc735596e8ba143357cfa2b0a77e9",
+      "results/figures/gain_by_context.svg": "9e589938a4174d3ca89328b571da834e583768a0df64e986e05de091d777337f",
+      "results/figures/gain_vs_range.pdf": "27aec61e40dbeae2a3bab94d1c0284016432c916398cde7ac86285c9fdc10f7a",
+      "results/figures/gain_vs_range.png": "a60d1ff6a4d1dac81490d9c7db55ebc9ff407652d91ab15c6a31ad45b87542de",
+      "results/figures/gain_vs_range.svg": "1492c698da736f762467a2a01a39e86bd4f50752f5d070549b664e5f9420ebc5",
+      "results/folds/gain_by_context_assignments.csv": "dfef93a3da36fb9238239f5d3056fc87be490f6478ea010988cb4ba764ed8119",
+      "results/folds/gain_by_context_counts.csv": "8fc93d7a49a7ba8e5f26a1b7874f8d4df7565259019c67a5c2bafb49bca71249",
+      "results/tables/gain_by_context.csv": "ba5637a4f9f8381eb5ef395506cff874d5c744a8bb1f571174556c0986b78730",
+      "results/tables/gain_by_context.md": "587718723707590f735d4af56c9073be6fcc70bc3d5584c4fbdf880df394a03e",
+      "results/tables/gain_by_context_cases.csv": "3fec6e362b4002d1baa044a4446ea3455aea0f42dbbf1a63a7c5747fe70bf9d3",
+      "results/tables/gain_by_context_coefficients.csv": "0e227dca3d8efada73a0de4a75b2ee826be10356a5266bdcd66dd1922e246481",
+      "results/tables/gain_by_context_folds.csv": "b00c8cfdced795b7f89545c9ea88e0834d51b9741ae7a367a6cf70c695e94424",
+      "results/tables/gain_by_context_predictions.csv": "c74b35037cb832f0b07bc9fbcda5fa857b61481bc86d4b0598788cbc4ee294cf"
+    },
+    "two_runs_identical": true
+  },
+  "size_scope": "All published new analysis artifacts plus regenerated prior outputs; excludes this receipt and report index.",
+  "tests": "247 passed; six dedicated tests in tests/test_conservation_gain_by_context.py"
+}
