@@ -30,12 +30,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCORES = ROOT / "data" / "processed" / "pilot_mouse" / "fimo_scores.csv"
 DEFAULT_OUT = ROOT / "results" / "figures"
 
-# Pipeline snapshot used only when the scores table is not read.
+# Pipeline snapshot used only when --use-fallback is passed explicitly.
 # Chr8 canonical RE1s, minMatch 0.5, FIMO MA0138.2, present at score >= 20.86.
+# These must match the counts the scores table produces; the earlier values
+# (217/158/15 and 189 absent) predated the motif-coordinate correction and
+# disagreed with every report.
 FALLBACK_COUNTS = {
     "n": 390,
-    "lift": {"mapped": 217, "absent": 158, "undetermined": 15},
-    "fimo": {"present": 30, "absent": 187, "no_hit": 0},
+    "lift": {"mapped": 219, "absent": 157, "undetermined": 14},
+    "fimo": {"present": 30, "absent": 189, "no_hit": 0},
 }
 
 # Alluvial stays greyscale. Terminal outcomes are the light grey.
@@ -108,15 +111,20 @@ def _ink(fill: str) -> str:
 
 def load_counts(path: Path, use_fallback: bool) -> tuple[dict, str]:
     """Return counts and a short description of where they came from."""
-    if use_fallback or not path.is_file():
+    # A missing scores table is an error, never a silent substitution: drawing a
+    # stale snapshot would publish a figure that contradicts the reports.
+    if not use_fallback and not path.is_file():
+        raise FileNotFoundError(
+            f"{path} not found. Run the pilot scoring stage, or pass --use-fallback "
+            "to draw the recorded snapshot on purpose."
+        )
+    if use_fallback:
         counts = {
             "n": FALLBACK_COUNTS["n"],
             "lift": dict(FALLBACK_COUNTS["lift"]),
             "fimo": dict(FALLBACK_COUNTS["fimo"]),
         }
         source = "FALLBACK_COUNTS"
-        if not use_fallback:
-            source += f" ({path.name} not found)"
     else:
         counts = _counts_from_csv(path)
         source = str(path.relative_to(ROOT))

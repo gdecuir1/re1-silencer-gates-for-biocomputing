@@ -75,7 +75,11 @@ def report_directory(entries: list[dict]) -> None:
     print("  run2 files:", [name for name in names if "run2" in name.lower()] or "none")
     print(
         "  pooled/combined/union filenames:",
-        [name for name in names if any(token in name.lower() for token in ("pool", "combined", "union"))]
+        [
+            name
+            for name in names
+            if any(token in name.lower() for token in ("pool", "combined", "union"))
+        ]
         or "none",
     )
     print(
@@ -83,7 +87,10 @@ def report_directory(entries: list[dict]) -> None:
         [
             name
             for name in names
-            if any(token in name.lower() for token in ("label", "silencer", "repressor", "figure", "fig2"))
+            if any(
+                token in name.lower()
+                for token in ("label", "silencer", "repressor", "figure", "fig2")
+            )
         ]
         or "none",
     )
@@ -146,8 +153,15 @@ def report_unions(tables: dict[str, pd.DataFrame]) -> None:
         for ids in per_cell.values():
             union |= ids
         print()
-        print(f"{project}: observed union {len(union):,} ; published constant {expected:,} ; shortfall {expected - len(union):,}")
-        print(f"  {'cell':10s} {'called':>8s} {'only this cell':>14s} {'also other cells':>17s} {'share of union':>15s}")
+        print(
+            f"{project}: observed union {len(union):,} ; "
+            f"published constant {expected:,} ; "
+            f"shortfall {expected - len(union):,}"
+        )
+        print(
+            f"  {'cell':10s} {'called':>8s} {'only this cell':>14s} "
+            f"{'also other cells':>17s} {'share of union':>15s}"
+        )
         for cell, ids in per_cell.items():
             others: set[str] = set()
             for other, other_ids in per_cell.items():

@@ -2,7 +2,7 @@
 
 Each run1 row is one element in one enhancer. Statistics use every finite
 log2FoldChange in that cell and group. Enhancers are not averaged. The
-verdict uses the pre-specified IQR-ratio cutoff and does not depend on the
+verdict applies a fixed IQR-ratio cutoff chosen by hand, not calibrated, and does not depend on the
 figure. ctrl_mean and exp_mean are summarized the same way; the run1 tables
 have no baseMean column.
 """
@@ -31,6 +31,10 @@ GROUPS = ("NegCtrl", "scrambled", "motif")
 SCRAMBLED = ("scrambled", "scrambled,SNP")
 EXPECTED_UNIQUE = {"NegCtrl": 506, "scrambled": 5866}
 TARGET = "GM12878"
+# 0.67 and 0.05 are hand-chosen reporting conventions with no calibration behind
+# them: 0.67 marks "about two thirds the spread of the other lines" and MARGIN
+# flags ratios close enough to the cutoff that the label should not be trusted.
+# The ratios themselves carry the evidence; the label is a reading aid.
 CUTOFF = 0.67
 MARGIN = 0.05
 DEPTH_COLUMNS = ("ctrl_mean", "exp_mean")
